@@ -1,0 +1,36 @@
+[package]
+name = "hazine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["Front Matter <info@front-matter.de>"]
+description = "Runs a DuckDB Quack server for DuckLake on localhost, reached through an SSH tunnel."
+license = "MIT"
+repository = "https://github.com/commonmeta/hazine"
+readme = "README.md"
+keywords = ["duckdb", "ducklake", "quack", "ssh", "server"]
+categories = ["database", "command-line-utilities"]
+exclude = ["/target", "/.claude"]
+
+[[bin]]
+name = "hazine"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+thiserror = "2"
+tokio = { version = "1", features = [
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+[dev-dependencies]
+tempfile = "3"

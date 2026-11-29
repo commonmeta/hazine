@@ -1,0 +1,46 @@
+# /etc/systemd/system/hazine.service
+[Unit]
+Description=hazine: DuckDB Quack server for DuckLake (localhost only)
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=hazine
+Group=hazine
+WorkingDirectory=/var/lib/hazine
+Environment=HOME=/var/lib/hazine
+Environment=HAZINE_DUCKDB=/usr/local/bin/duckdb
+EnvironmentFile=/etc/hazine/hazine.env
+ExecStart=/usr/local/bin/hazine serve
+# hazine restarts DuckDB itself and exits non-zero only after repeated
+# failures to start; systemd then restarts hazine.
+Restart=on-failure
+RestartSec=5
+# SIGTERM goes to hazine only, which closes DuckDB's stdin and waits for it
+# (--stop-timeout, 30s) before killing it; systemd kills leftovers after this.
+KillMode=mixed
+TimeoutStopSec=45
+
+# Resource limits (keep below physical RAM; DuckDB's own memory_limit is lower)
+MemoryMax=160G
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hazine
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Outbound traffic stays allowed so httpfs can read remote files. If nothing
+# needs it, add: IPAddressDeny=any and IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
