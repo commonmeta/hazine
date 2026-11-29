@@ -99,29 +99,17 @@ struct SetupArgs {
     #[arg(long, env = "HAZINE_PG_HOST", help_heading = "Catalog (Postgres)")]
     pg_host: Option<String>,
 
-    #[arg(
-        long,
-        env = "HAZINE_PG_PORT",
-        default_value_t = 5432,
-        help_heading = "Catalog (Postgres)"
-    )]
-    pg_port: u16,
+    /// [default: from the last setup, else 5432]
+    #[arg(long, env = "HAZINE_PG_PORT", help_heading = "Catalog (Postgres)")]
+    pg_port: Option<u16>,
 
-    #[arg(
-        long,
-        env = "HAZINE_PG_DATABASE",
-        default_value = "ducklake",
-        help_heading = "Catalog (Postgres)"
-    )]
-    pg_database: String,
+    /// [default: from the last setup, else ducklake]
+    #[arg(long, env = "HAZINE_PG_DATABASE", help_heading = "Catalog (Postgres)")]
+    pg_database: Option<String>,
 
-    #[arg(
-        long,
-        env = "HAZINE_PG_USER",
-        default_value = "hazine",
-        help_heading = "Catalog (Postgres)"
-    )]
-    pg_user: String,
+    /// [default: from the last setup, else hazine]
+    #[arg(long, env = "HAZINE_PG_USER", help_heading = "Catalog (Postgres)")]
+    pg_user: Option<String>,
 
     /// Kept from the existing env file if not given.
     #[arg(
@@ -132,15 +120,15 @@ struct SetupArgs {
     )]
     pg_password: Option<String>,
 
-    /// TLS to Postgres (libpq's sslmode).
+    /// TLS to Postgres (libpq's sslmode) [default: from the last setup, else
+    /// require].
     #[arg(
         long,
         env = "HAZINE_PG_SSLMODE",
         value_enum,
-        default_value = "require",
         help_heading = "Catalog (Postgres)"
     )]
-    pg_sslmode: SslMode,
+    pg_sslmode: Option<SslMode>,
 
     /// Where DuckLake writes Parquet files: s3://bucket/prefix/ [asked for if
     /// not given].
@@ -237,6 +225,30 @@ impl SetupArgs {
             "Data path (s3://bucket/prefix/)",
             setup::render::data_path,
         )?;
+        // Given, else from the last setup, else the built-in default.
+        let port = match self.pg_port {
+            Some(port) => port,
+            None => existing_or(&existing, "PGPORT", "5432")
+                .parse()
+                .map_err(|_| hazine::Error::InvalidSetting {
+                    name: "PGPORT in hazine.env",
+                    reason: "is not a port number; give --pg-port".into(),
+                })?,
+        };
+        let database = self
+            .pg_database
+            .unwrap_or_else(|| existing_or(&existing, "PGDATABASE", "ducklake").into());
+        let user = self
+            .pg_user
+            .unwrap_or_else(|| existing_or(&existing, "PGUSER", "hazine").into());
+        let sslmode = match self.pg_sslmode {
+            Some(sslmode) => sslmode,
+            None => SslMode::from_str(existing_or(&existing, "PGSSLMODE", "require"), true)
+                .map_err(|_| hazine::Error::InvalidSetting {
+                    name: "PGSSLMODE in hazine.env",
+                    reason: "is not an sslmode; give --pg-sslmode".into(),
+                })?,
+        };
         let endpoint = setup::setting(
             self.s3_endpoint,
             Some(existing_or(
@@ -271,10 +283,10 @@ impl SetupArgs {
         Ok(setup::Options {
             catalog: Catalog {
                 host: pg_host,
-                port: self.pg_port,
-                database: self.pg_database,
-                user: self.pg_user,
-                sslmode: self.pg_sslmode,
+                port,
+                database,
+                user,
+                sslmode,
             },
             storage: Storage {
                 data_path,
