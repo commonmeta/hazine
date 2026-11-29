@@ -17,8 +17,15 @@ name = "hazine"
 path = "src/main.rs"
 
 [dependencies]
+arrow-json = "60"
+arrow-schema = "60"
 clap = { version = "4", features = ["derive", "env"] }
+# The ROR release lookup on Zenodo and the cached download.
+commonmeta = "0.12.30"
+# ROR's JSON to Parquet. Versions as commonmeta's, so they are built once.
+parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 rpassword = "7"
+serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
 tokio = { version = "1", features = [
   "io-util",

@@ -22,6 +22,7 @@
 pub mod error;
 mod lake;
 pub mod openalex;
+pub mod ror;
 pub mod setup;
 pub mod supervisor;
 mod tempdir;

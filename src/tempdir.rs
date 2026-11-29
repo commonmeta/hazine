@@ -9,7 +9,12 @@ pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
     pub(crate) fn new() -> Result<Self, Error> {
-        let path = std::env::temp_dir().join(format!("hazine-{}", token::generate(12)?));
+        Self::new_in(&std::env::temp_dir())
+    }
+
+    /// A new directory in `parent`.
+    pub(crate) fn new_in(parent: &Path) -> Result<Self, Error> {
+        let path = parent.join(format!("hazine-{}", token::generate(12)?));
         // create_dir, not create_dir_all: fail rather than reuse a directory
         // someone else made.
         std::fs::create_dir(&path)?;

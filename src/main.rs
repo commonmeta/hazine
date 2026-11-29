@@ -58,6 +58,10 @@ enum Command {
     /// server, as root).
     #[command(subcommand)]
     Openalex(OpenalexCommand),
+    /// Import the ROR data dump from Zenodo into the lake, and query it (on
+    /// the server, as root).
+    #[command(subcommand)]
+    Ror(RorCommand),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -101,6 +105,42 @@ struct ServeArgs {
     /// (and exits non-zero, for the service manager to see).
     #[arg(long, env = "HAZINE_MAX_FAILURES", default_value_t = 5)]
     max_failures: u32,
+}
+
+#[derive(Subcommand)]
+enum RorCommand {
+    /// Import the latest ROR release (Zenodo, 10.5281/zenodo.6347574) into
+    /// the lake, as schema ror_<version>, e.g. ror_v2_16.
+    ///
+    /// The JSON in the release's zip is converted to Parquet; the zip and the
+    /// Parquet file are both stored in the lake's bucket, under
+    /// sources/ror/<version>/. A version already imported is skipped.
+    Import {
+        /// Import again, though this version is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Only write the release's zip and its Parquet file to this
+        /// directory; no lake, no root, any OS.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["force", "dry_run"])]
+        output: Option<PathBuf>,
+
+        /// Show the latest release and what would be imported; change
+        /// nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the ror schema (ror.organizations, ror.release) at
+    /// an imported version.
+    Setup {
+        /// The version, e.g. v2.16 [default: the newest imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -527,6 +567,35 @@ async fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     tracing::error!(%error, "hazine openalex failed");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Ror(command) => {
+            // commonmeta's HTTP client is blocking: off the async runtime.
+            let result = tokio::task::spawn_blocking(move || match command {
+                RorCommand::Import {
+                    force,
+                    output,
+                    dry_run,
+                } => hazine::ror::import(hazine::ror::ImportOptions {
+                    force,
+                    output,
+                    dry_run,
+                }),
+                RorCommand::Setup { release, dry_run } => {
+                    hazine::ror::setup(hazine::ror::SetupOptions { release, dry_run })
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine ror failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine ror panicked");
                     ExitCode::FAILURE
                 }
             }

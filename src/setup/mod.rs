@@ -465,6 +465,13 @@ pub(crate) struct Account {
     gid: u32,
 }
 
+impl Account {
+    /// Give `path` to the account, so DuckDB running as it can read it.
+    pub(crate) fn chown(&self, path: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::chown(path, Some(self.uid), Some(self.gid))
+    }
+}
+
 /// The existing [`USER`] account; an error if setup has not created it.
 pub(crate) fn service_account() -> Result<Account, Error> {
     lookup_account(&std::fs::read_to_string("/etc/passwd")?, USER).ok_or(Error::InvalidSetting {

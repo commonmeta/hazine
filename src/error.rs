@@ -67,6 +67,10 @@ pub enum Error {
     #[error("the lake does not attach with these settings: {0}")]
     LakeCheck(String),
 
+    /// A data import (`hazine ror`) could not fetch or convert its source.
+    #[error("{0}")]
+    Import(String),
+
     #[error(transparent)]
     Io(#[from] io::Error),
 }

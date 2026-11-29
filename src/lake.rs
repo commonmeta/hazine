@@ -97,6 +97,25 @@ impl Runner {
         })
     }
 
+    /// The service account DuckDB runs as; none for local runs.
+    pub(crate) fn account(&self) -> Option<&setup::Account> {
+        match self {
+            Runner::Service { account, .. } => Some(account),
+            Runner::Local => None,
+        }
+    }
+
+    /// A variable of `hazine.env`; none for local runs.
+    pub(crate) fn env(&self, name: &str) -> Option<&str> {
+        match self {
+            Runner::Service { env, .. } => env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str()),
+            Runner::Local => None,
+        }
+    }
+
     /// Run `sql`, on the lake if `lake`; returns stdout.
     pub(crate) fn run(&self, lake: bool, sql: &str) -> Result<String, Error> {
         match self {

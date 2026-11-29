@@ -218,7 +218,7 @@ pub fn url_style(value: &str) -> Result<UrlStyle, Error> {
 }
 
 /// The bucket part of a checked data path, as the S3 secret's scope.
-fn scope(data_path: &str) -> &str {
+pub(crate) fn scope(data_path: &str) -> &str {
     let rest = &data_path["s3://".len()..];
     let bucket = rest.split('/').next().unwrap_or_default();
     &data_path[.."s3://".len() + bucket.len()]

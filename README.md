@@ -151,6 +151,45 @@ SELECT publication_year, count(*) FROM openalex.works GROUP BY ALL ORDER BY 1;
 After importing the next release, run `setup` again to switch; drop old
 release schemas when you no longer need them.
 
+## ROR
+
+hazine can import the [Research Organization Registry](https://ror.org)
+(CC0), which ROR publishes on [Zenodo](https://doi.org/10.5281/zenodo.6347574)
+as a versioned zip about once a month. On the server, as root:
+
+```sh
+sudo hazine ror import --dry-run   # the latest version and what would happen
+sudo hazine ror import             # about a minute
+sudo hazine ror setup              # point the ror views at it
+```
+
+`import` takes the latest version, e.g. v2.16, and converts the zip's JSON
+(not its CSV) to Parquet. The records keep their nesting (names, locations,
+external IDs and relationships as lists of structs), and a field hazine
+doesn't know stops the import instead of being dropped. Both the original zip
+and the Parquet file go into the lake's bucket, next to the data path:
+
+```
+s3://<bucket>/sources/ror/v2.16/v2.16-2026-11-19-ror-data.zip
+s3://<bucket>/sources/ror/v2.16/v2.16-2026-11-19-ror-data.parquet
+```
+
+The import also creates the schema `ror_<version>` (e.g. `ror_v2_16`) with the
+tables `organizations` (with a `name` column, the display name) and
+`release`, in one transaction. A version that's already imported is skipped
+(`--force` imports it again). Versions sort by number, so v2.16 is newer
+than v2.9. `--output <dir>` writes the zip and the Parquet file to a local
+directory instead, without a lake, on any OS.
+
+`setup` creates views in the `ror` schema on the newest imported version (or
+`--release v2.16`):
+
+```sql
+FROM ror.release;   -- version, date, DOI, files
+SELECT name, locations[1].geonames_details.country_code AS country
+FROM ror.organizations WHERE list_contains(types, 'funder') LIMIT 5;
+```
+
 ## Configuration
 
 Precedence: flags > environment > defaults. See `hazine setup --help` and
