@@ -37,6 +37,38 @@ pub(crate) fn installed_data_secret() -> Result<String, Error> {
     data_secret(&std::fs::read_to_string(Path::new(ETC).join("init.sql"))?)
 }
 
+/// What an import's DuckDB (and its converter) may use.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    pub threads: usize,
+    /// e.g. `37GB`
+    pub memory_limit: String,
+}
+
+impl Limits {
+    /// As given, or half the CPUs and a fifth of RAM, so hazine serve and
+    /// the rest of the host keep running.
+    pub(crate) fn new(threads: Option<usize>, memory_limit: Option<String>) -> Result<Self, Error> {
+        let threads = Self::threads(threads)?;
+        let memory_limit = match memory_limit {
+            Some(limit) => limit,
+            None => format!("{}GB", (setup::memory_gb()? / 5).max(1)),
+        };
+        Ok(Limits {
+            threads,
+            memory_limit,
+        })
+    }
+
+    /// Threads as given, or half the CPUs.
+    pub(crate) fn threads(threads: Option<usize>) -> Result<usize, Error> {
+        Ok(match threads {
+            Some(threads) => threads.max(1),
+            None => (std::thread::available_parallelism()?.get() / 2).max(1),
+        })
+    }
+}
+
 /// `name,value` lines of output, other lines ignored.
 pub(crate) fn pairs(output: &str) -> Vec<(String, String)> {
     output

@@ -18,7 +18,7 @@ use crate::Error;
 use crate::lake::{CSV, Runner, last_count, pairs};
 use crate::setup;
 
-pub use crate::lake::data_secret;
+pub use crate::lake::{Limits, data_secret};
 
 /// The manifest of the current Parquet release.
 const MANIFEST: &str = "https://openalex.s3.amazonaws.com/data/parquet/manifest.json";
@@ -141,14 +141,6 @@ fn manifest_sql() -> String {
          FROM read_json('{MANIFEST}') AS m,\n     \
               unnest(m.entities) AS t(e), unnest(e.files) AS u(f);\n"
     )
-}
-
-/// What the import DuckDB may use.
-#[derive(Debug, Clone)]
-pub struct Limits {
-    pub threads: usize,
-    /// e.g. `37GB`
-    pub memory_limit: String,
 }
 
 /// SQL that (re)creates one entity's table from exactly its files, and
@@ -319,7 +311,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         return Ok(());
     }
 
-    let limits = limits(&options)?;
+    let limits = Limits::new(options.threads, options.memory_limit.clone())?;
     let secret = crate::lake::installed_data_secret()?;
     tracing::info!(threads = limits.threads, memory_limit = %limits.memory_limit, "import limits");
 
@@ -391,23 +383,6 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         "OpenAlex release imported; point the {VIEW_SCHEMA} views at it with: hazine openalex setup"
     );
     Ok(())
-}
-
-/// Threads and memory for the import: given, or half the CPUs and a fifth
-/// of RAM, so hazine serve and the rest of the host keep running.
-fn limits(options: &ImportOptions) -> Result<Limits, Error> {
-    let threads = match options.threads {
-        Some(threads) => threads.max(1),
-        None => (std::thread::available_parallelism()?.get() / 2).max(1),
-    };
-    let memory_limit = match &options.memory_limit {
-        Some(limit) => limit.clone(),
-        None => format!("{}GB", (setup::memory_gb()? / 5).max(1)),
-    };
-    Ok(Limits {
-        threads,
-        memory_limit,
-    })
 }
 
 fn gb(bytes: u64) -> f64 {
