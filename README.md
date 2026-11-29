@@ -118,6 +118,39 @@ needs `sudo` without a password there; otherwise set `HAZINE_TOKEN`. Options:
 use another if a DuckDB UI is already open), `--database` (a local file to
 open alongside), `--no-open` (print the UI's URL instead of opening it).
 
+## OpenAlex
+
+hazine can import the [OpenAlex](https://openalex.org) snapshot (CC0), which
+OpenAlex publishes quarterly as Parquet in the public bucket
+`s3://openalex/data/parquet/`. Each release replaces the previous one there,
+so import a release to keep it. On the server, as root, in `tmux` (the full
+release is about 800 GB and takes hours):
+
+```sh
+sudo hazine openalex import --dry-run   # the release, its tables and sizes
+sudo hazine openalex import             # all entities, works last
+sudo hazine openalex setup              # point the openalex views at it
+```
+
+`import` reads exactly the files in the release's manifest into the schema
+`openalex_<release date>` (e.g. `openalex_2026_10_14`), one table per entity,
+and checks each table's row count against the manifest. It resumes: rerun it
+after an interruption, and complete tables are skipped. It stops if OpenAlex
+publishes a new release meanwhile. `--entities works,authors` imports only
+some; `--threads` and `--memory-limit` (default: half the CPUs, a fifth of
+RAM) keep room for hazine serve.
+
+`setup` creates views in the `openalex` schema on the newest imported release
+(or `--release 2026-10-14`), so queries don't name a release:
+
+```sql
+FROM openalex.release;   -- which release the views show
+SELECT publication_year, count(*) FROM openalex.works GROUP BY ALL ORDER BY 1;
+```
+
+After importing the next release, run `setup` again to switch; drop old
+release schemas when you no longer need them.
+
 ## Configuration
 
 Precedence: flags > environment > defaults. See `hazine setup --help` and

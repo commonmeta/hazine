@@ -180,7 +180,7 @@ fn resources(options: &Options) -> Result<Resources, Error> {
 }
 
 /// Total memory in GiB, from `/proc/meminfo`.
-fn memory_gb() -> Result<u64, Error> {
+pub(crate) fn memory_gb() -> Result<u64, Error> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").map_err(|_| Error::InvalidSetting {
         name: "memory",
         reason: "cannot read /proc/meminfo; give --memory-limit and --memory-max".into(),
@@ -243,7 +243,7 @@ fn secrets(options: &Options, env_path: &Path) -> Result<Secrets, Error> {
 
 /// The variables in the env file at `path`; none if it does not exist. In a
 /// dry run, which may run without root, an unreadable file counts as none.
-fn read_env(path: &Path, dry_run: bool) -> Result<HashMap<String, String>, Error> {
+pub(crate) fn read_env(path: &Path, dry_run: bool) -> Result<HashMap<String, String>, Error> {
     match std::fs::read_to_string(path) {
         Ok(content) => Ok(render::parse_env(&content)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
@@ -460,9 +460,17 @@ fn install_duckdb(version: &str) -> Result<bool, Error> {
 
 /// The service account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Account {
+pub(crate) struct Account {
     uid: u32,
     gid: u32,
+}
+
+/// The existing [`USER`] account; an error if setup has not created it.
+pub(crate) fn service_account() -> Result<Account, Error> {
+    lookup_account(&std::fs::read_to_string("/etc/passwd")?, USER).ok_or(Error::InvalidSetting {
+        name: "user",
+        reason: format!("there is no {USER} user; run hazine setup first"),
+    })
 }
 
 /// Create the [`USER`] system account and its home, unless they exist.
@@ -519,11 +527,25 @@ fn lookup_account(passwd: &str, user: &str) -> Option<Account> {
 
 /// Run DuckDB as the service account, with SQL on stdin.
 fn duckdb_as(account: &Account, sql: &str, env: &[(String, String)]) -> Result<String, Error> {
+    duckdb_on(account, None, sql, env)
+}
+
+/// Run DuckDB as the service account on `database` (in memory without one),
+/// with SQL on stdin; returns its stdout.
+pub(crate) fn duckdb_on(
+    account: &Account,
+    database: Option<&str>,
+    sql: &str,
+    env: &[(String, String)],
+) -> Result<String, Error> {
     use std::os::unix::process::CommandExt;
 
     let mut cmd = Command::new(DUCKDB_BIN);
-    cmd.args(["-no-agent", "-batch", "-bail", "-init", "/dev/null"])
-        .uid(account.uid)
+    cmd.args(["-no-agent", "-batch", "-bail", "-init", "/dev/null"]);
+    if let Some(database) = database {
+        cmd.arg(database);
+    }
+    cmd.uid(account.uid)
         .gid(account.gid)
         .current_dir(HOME)
         .env_clear()
@@ -663,7 +685,7 @@ fn command_with_stdin(cmd: &mut Command, stdin: &str) -> Result<String, Error> {
 }
 
 /// The effective uid, from `/proc/self/status`.
-fn effective_uid() -> Result<u32, Error> {
+pub(crate) fn effective_uid() -> Result<u32, Error> {
     let status = std::fs::read_to_string("/proc/self/status")?;
     status
         .lines()

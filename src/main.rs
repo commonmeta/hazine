@@ -54,6 +54,10 @@ enum Command {
     /// The token is read from the server's /etc/hazine/hazine.env with
     /// `sudo -n`, unless HAZINE_TOKEN is set.
     Ui(UiArgs),
+    /// Import the OpenAlex snapshot into the lake, and query it (on the
+    /// server, as root).
+    #[command(subcommand)]
+    Openalex(OpenalexCommand),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -97,6 +101,46 @@ struct ServeArgs {
     /// (and exits non-zero, for the service manager to see).
     #[arg(long, env = "HAZINE_MAX_FAILURES", default_value_t = 5)]
     max_failures: u32,
+}
+
+#[derive(Subcommand)]
+enum OpenalexCommand {
+    /// Import the current OpenAlex release (Parquet, s3://openalex) into the
+    /// lake, as schema openalex_<release date>, one table per entity.
+    ///
+    /// Takes hours for the full release (about 800 GB); run it in tmux. It
+    /// resumes: tables already complete are kept. It stops if OpenAlex
+    /// publishes a new release meanwhile.
+    Import {
+        /// Only these entities, comma-separated, e.g. works,authors
+        /// [default: all].
+        #[arg(long, value_delimiter = ',')]
+        entities: Vec<String>,
+
+        /// DuckDB threads for the import [default: half the CPUs].
+        #[arg(long)]
+        threads: Option<usize>,
+
+        /// DuckDB memory_limit for the import, e.g. 30GB [default: a fifth of
+        /// RAM].
+        #[arg(long)]
+        memory_limit: Option<String>,
+
+        /// Show the release and the tables it would import; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the openalex schema (openalex.works, ...) at an
+    /// imported release.
+    Setup {
+        /// The release, e.g. 2026-10-14 [default: the newest imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args)]
@@ -462,6 +506,31 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Openalex(command) => {
+            let result = match command {
+                OpenalexCommand::Import {
+                    entities,
+                    threads,
+                    memory_limit,
+                    dry_run,
+                } => hazine::openalex::import(hazine::openalex::ImportOptions {
+                    entities,
+                    threads,
+                    memory_limit,
+                    dry_run,
+                }),
+                OpenalexCommand::Setup { release, dry_run } => {
+                    hazine::openalex::setup(hazine::openalex::SetupOptions { release, dry_run })
+                }
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    tracing::error!(%error, "hazine openalex failed");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Token { length } => match token::generate(length) {
             Ok(token) => {
                 println!("{token}");
