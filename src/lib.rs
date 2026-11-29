@@ -24,6 +24,7 @@ pub mod setup;
 pub mod supervisor;
 mod tempdir;
 pub mod token;
+pub mod ui;
 
 pub use error::Error;
 pub use supervisor::{Config, MIN_DUCKDB_MAJOR, QUACK_ADDR_ENV, TOKEN_ENV};

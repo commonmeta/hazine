@@ -59,6 +59,10 @@ pub enum Error {
         detail: String,
     },
 
+    /// The SSH tunnel to a hazine server could not be opened or kept.
+    #[error("{0}")]
+    Tunnel(String),
+
     /// The DuckLake catalog or data could not be reached with the settings.
     #[error("the lake does not attach with these settings: {0}")]
     LakeCheck(String),

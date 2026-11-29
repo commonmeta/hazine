@@ -97,6 +97,27 @@ FROM quack_query('quack:127.0.0.1:1294', 'SELECT count(*) FROM my_table',
 Get the token on the server with
 `sudo sed -n 's/^QUACK_TOKEN=//p' /etc/hazine/hazine.env`.
 
+### In the DuckDB UI
+
+On your own machine (macOS or Linux, with the DuckDB 2.0 CLI and `cargo
+install hazine`):
+
+```sh
+hazine ui hermione.front-matter.de
+```
+
+This opens the SSH tunnel and starts the [DuckDB UI](https://duckdb.org/docs/stable/core_extensions/ui)
+in your browser, with the server attached as a database named after the host
+(`hermione`). Browse its tables in the UI, or query them as
+`hermione.my_table`. Quit DuckDB in the terminal (`.exit` or Ctrl-D) to close
+the tunnel; Ctrl-C cancels a running query.
+
+The token is read from the server's `/etc/hazine/hazine.env` over SSH, which
+needs `sudo` without a password there; otherwise set `HAZINE_TOKEN`. Options:
+`--name`, `--local-port` (tunnel, default 1294), `--ui-port` (default 4213;
+use another if a DuckDB UI is already open), `--database` (a local file to
+open alongside), `--no-open` (print the UI's URL instead of opening it).
+
 ## Configuration
 
 Precedence: flags > environment > defaults. See `hazine setup --help` and

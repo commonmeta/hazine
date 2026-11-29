@@ -48,6 +48,12 @@ enum Command {
     /// Give secrets through environment variables rather than flags, which
     /// other users can see in the process list; missing ones are asked for.
     Setup(Box<SetupArgs>),
+    /// Open a hazine server in the DuckDB UI on this machine, through an SSH
+    /// tunnel. Quit DuckDB (.exit or Ctrl-D) to close the tunnel.
+    ///
+    /// The token is read from the server's /etc/hazine/hazine.env with
+    /// `sudo -n`, unless HAZINE_TOKEN is set.
+    Ui(UiArgs),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -91,6 +97,63 @@ struct ServeArgs {
     /// (and exits non-zero, for the service manager to see).
     #[arg(long, env = "HAZINE_MAX_FAILURES", default_value_t = 5)]
     max_failures: u32,
+}
+
+#[derive(Args)]
+struct UiArgs {
+    /// The server, as for ssh: host, user@host or an ssh_config alias.
+    host: String,
+
+    /// The server's name in DuckDB [default: the first part of the host name,
+    /// e.g. hermione].
+    #[arg(long)]
+    name: Option<String>,
+
+    /// The local end of the tunnel.
+    #[arg(long, default_value_t = 1294)]
+    local_port: u16,
+
+    /// Where the DuckDB UI listens.
+    #[arg(long, default_value_t = 4213)]
+    ui_port: u16,
+
+    /// The Quack token [default: read from the server].
+    #[arg(long, env = "HAZINE_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+
+    /// The local DuckDB CLI (2.0 or later).
+    #[arg(long, env = "HAZINE_DUCKDB", default_value = "duckdb")]
+    duckdb: PathBuf,
+
+    /// A local DuckDB database file to open alongside; in memory without one.
+    #[arg(long)]
+    database: Option<PathBuf>,
+
+    /// Start the UI server but don't open the browser; DuckDB prints the URL.
+    #[arg(long)]
+    no_open: bool,
+
+    /// The ssh client.
+    #[arg(long, default_value = "ssh", hide = true)]
+    ssh: PathBuf,
+}
+
+impl From<UiArgs> for hazine::ui::Options {
+    fn from(args: UiArgs) -> Self {
+        hazine::ui::Options {
+            name: args
+                .name
+                .unwrap_or_else(|| hazine::ui::default_name(&args.host)),
+            host: args.host,
+            local_port: args.local_port,
+            ui_port: args.ui_port,
+            token: args.token,
+            duckdb: args.duckdb,
+            database: args.database,
+            open: !args.no_open,
+            ssh: args.ssh,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -389,6 +452,13 @@ async fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 tracing::error!(%error, "setup failed");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Ui(args) => match hazine::ui::run(args.into()).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!(%error, "hazine ui failed");
                 ExitCode::FAILURE
             }
         },
