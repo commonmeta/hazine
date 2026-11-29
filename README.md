@@ -163,6 +163,11 @@ sudo hazine ror import             # about a minute
 sudo hazine ror setup              # point the ror views at it
 ```
 
+Older versions can be imported too, to compare changes over time:
+`--release v2.3,v2.7` imports those, and `--since v2.0` imports every
+version from v2.0 to the latest (about 3 minutes for all of them). v2.0 is
+the oldest: earlier dumps have a different layout (the v1 schema).
+
 `import` takes the latest version, e.g. v2.16, and converts the zip's JSON
 (not its CSV) to Parquet. The records keep their nesting (names, locations,
 external IDs and relationships as lists of structs), and a field hazine
@@ -182,12 +187,23 @@ than v2.9. `--output <dir>` writes the zip and the Parquet file to a local
 directory instead, without a lake, on any OS.
 
 `setup` creates views in the `ror` schema on the newest imported version (or
-`--release v2.16`):
+`--release v2.16`). It also creates `ror.releases` and `ror.history`, which
+cover every imported version (`history` is each version's organizations, with
+its `version` and `release_date`). Rerun `setup` after importing or dropping
+a version.
 
 ```sql
 FROM ror.release;   -- version, date, DOI, files
 SELECT name, locations[1].geonames_details.country_code AS country
 FROM ror.organizations WHERE list_contains(types, 'funder') LIMIT 5;
+
+-- what changed between v2.0 and v2.16
+WITH a AS (FROM ror.history WHERE version = 'v2.0'),
+     b AS (FROM ror.history WHERE version = 'v2.16')
+SELECT count(*) FILTER (WHERE a.id IS NULL) AS added,
+       count(*) FILTER (WHERE a.status <> b.status) AS status_changed,
+       count(*) FILTER (WHERE a.name <> b.name) AS renamed
+FROM a FULL JOIN b USING (id);
 ```
 
 ## ORCID

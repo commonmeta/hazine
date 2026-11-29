@@ -166,6 +166,174 @@ fn latest_release() -> Result<Release, Error> {
     Release::from_zenodo(release)
 }
 
+/// The oldest version hazine imports: v2.0 is the first whose dump holds
+/// only the v2 schema it converts.
+fn oldest_supported() -> Version {
+    Version(vec![2, 0])
+}
+
+/// A page of Zenodo's list of a record's versions.
+#[derive(serde::Deserialize)]
+struct VersionsPage {
+    hits: VersionHits,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionHits {
+    total: usize,
+    hits: Vec<VersionHit>,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionHit {
+    id: u64,
+    metadata: VersionMetadata,
+    #[serde(default)]
+    files: Vec<VersionFile>,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionMetadata {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    publication_date: String,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionFile {
+    key: String,
+    links: VersionFileLinks,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionFileLinks {
+    #[serde(rename = "self")]
+    self_: String,
+}
+
+/// The releases on a page of Zenodo's list, v2.0 and later; the number of
+/// entries on the page; and the list's total.
+fn parse_versions_page(json: &str) -> Result<(Vec<Release>, usize, usize), Error> {
+    let page: VersionsPage = serde_json::from_str(json)
+        .map_err(|e| Error::Import(format!("Zenodo's list of ROR versions: {e}")))?;
+    let entries = page.hits.hits.len();
+    let releases = page
+        .hits
+        .hits
+        .into_iter()
+        .filter_map(|hit| {
+            let zip = hit.files.into_iter().find(|f| f.key.ends_with(".zip"))?;
+            Release::from_zenodo(RorRelease {
+                version: hit.metadata.version,
+                date: hit.metadata.publication_date,
+                zenodo_id: hit.id.to_string(),
+                filename: zip.key,
+                download_url: zip.links.self_,
+            })
+            .ok()
+        })
+        .filter(|release| release.version >= oldest_supported())
+        .collect();
+    Ok((releases, entries, page.hits.total))
+}
+
+/// Every release on Zenodo from v2.0 on, oldest first.
+fn all_releases(latest: &Release) -> Result<Vec<Release>, Error> {
+    let failed = |e: &dyn std::fmt::Display| {
+        Error::Import(format!("listing the ROR versions on Zenodo: {e}"))
+    };
+    let client = commonmeta::blocking_client_builder()
+        .user_agent(concat!("hazine/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| failed(&e))?;
+    let record = latest.doi.trim_start_matches("10.5281/zenodo.");
+    let mut releases = Vec::new();
+    let mut seen = 0;
+    // Zenodo serves at most 25 a page without a token.
+    for page in 1..=100 {
+        let json = client
+            .get(format!(
+                "https://zenodo.org/api/records/{record}/versions?size=25&page={page}&sort=version"
+            ))
+            .send()
+            .and_then(|response| response.error_for_status())
+            .and_then(|response| response.text())
+            .map_err(|e| failed(&e))?;
+        let (found, entries, total) = parse_versions_page(&json)?;
+        releases.extend(found);
+        seen += entries;
+        if entries == 0 || seen >= total {
+            break;
+        }
+    }
+    releases.sort_by(|a, b| a.version.cmp(&b.version));
+    releases.dedup_by(|a, b| a.version == b.version);
+    Ok(releases)
+}
+
+/// The releases `selection` asks for, oldest first.
+fn select(selection: &Selection, latest: Release) -> Result<Vec<Release>, Error> {
+    let unsupported = |version: &Version| Error::InvalidSetting {
+        name: "ROR version",
+        reason: format!(
+            "{version} is older than {}: its dump has another layout, which hazine doesn't import",
+            oldest_supported()
+        ),
+    };
+    match selection {
+        Selection::Latest => Ok(vec![latest]),
+        Selection::Since(since) => {
+            let since = Version::parse(since)?;
+            if since < oldest_supported() {
+                return Err(unsupported(&since));
+            }
+            let releases: Vec<Release> = all_releases(&latest)?
+                .into_iter()
+                .filter(|release| release.version >= since)
+                .collect();
+            if releases.is_empty() {
+                return Err(Error::InvalidSetting {
+                    name: "--since",
+                    reason: format!("there is no version {since} or later"),
+                });
+            }
+            Ok(releases)
+        }
+        Selection::Releases(wanted) => {
+            let mut wanted = wanted
+                .iter()
+                .map(|v| Version::parse(v))
+                .collect::<Result<Vec<_>, _>>()?;
+            wanted.sort();
+            wanted.dedup();
+            if let Some(old) = wanted.iter().find(|v| **v < oldest_supported()) {
+                return Err(unsupported(old));
+            }
+            if wanted == [latest.version.clone()] {
+                return Ok(vec![latest]);
+            }
+            let all = all_releases(&latest)?;
+            wanted
+                .iter()
+                .map(|version| {
+                    all.iter()
+                        .find(|release| &release.version == version)
+                        .cloned()
+                        .ok_or_else(|| Error::InvalidSetting {
+                            name: "--release",
+                            reason: format!(
+                                "{version} is not on Zenodo; there are {} to {}",
+                                oldest_supported(),
+                                latest.version
+                            ),
+                        })
+                })
+                .collect()
+        }
+    }
+}
+
 /// The release's zip, from commonmeta's cache or downloaded into it.
 fn download(release: &Release) -> Result<PathBuf, Error> {
     let (path, cached) = commonmeta::io_utils::ensure_cached_path(
@@ -411,7 +579,7 @@ fn parse_catalog(output: &str) -> (Vec<Version>, Vec<String>) {
 
 /// SQL that points the views in [`VIEW_SCHEMA`] at `version`'s tables, in
 /// one transaction.
-fn views_sql(version: &Version) -> String {
+fn views_sql(version: &Version, imported: &[Version]) -> String {
     let schema = version.schema();
     let mut sql = format!("BEGIN;\nCREATE SCHEMA IF NOT EXISTS {VIEW_SCHEMA};\n");
     for table in [ORGANIZATIONS, RELEASE] {
@@ -419,15 +587,48 @@ fn views_sql(version: &Version) -> String {
             "CREATE OR REPLACE VIEW {VIEW_SCHEMA}.{table} AS FROM {schema}.{table};\n"
         ));
     }
+    // Every imported version, oldest first, to compare them.
+    let mut all = imported.to_vec();
+    all.sort();
+    let union = |select: &dyn Fn(&str) -> String| {
+        all.iter()
+            .map(|v| select(&v.schema()))
+            .collect::<Vec<_>>()
+            .join("\n  UNION ALL BY NAME ")
+    };
+    sql.push_str(&format!(
+        "CREATE OR REPLACE VIEW {VIEW_SCHEMA}.releases AS\n  {};\n",
+        union(&|s| format!("FROM {s}.{RELEASE}"))
+    ));
+    sql.push_str(&format!(
+        "CREATE OR REPLACE VIEW {VIEW_SCHEMA}.history AS\n  {};\n",
+        union(&|s| format!(
+            "SELECT r.version, r.release_date, o.* FROM {s}.{ORGANIZATIONS} AS o, {s}.{RELEASE} AS r"
+        ))
+    ));
     sql.push_str("COMMIT;\n");
     sql
 }
 
 const LINUX_ONLY: &str = "hazine ror needs Linux (use --output to convert elsewhere)";
 
+/// Which ROR versions to import.
+#[derive(Debug, Clone, Default)]
+pub enum Selection {
+    /// The latest.
+    #[default]
+    Latest,
+    /// These, e.g. `v2.3`.
+    Releases(Vec<String>),
+    /// This one and every later one.
+    Since(String),
+}
+
 /// What `hazine ror import` was asked to do.
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
+    /// Which versions.
+    pub selection: Selection,
     /// Import again, though this version is imported.
     pub force: bool,
     /// Only write the zip and the Parquet file here; no lake.
@@ -435,63 +636,100 @@ pub struct ImportOptions {
     pub dry_run: bool,
 }
 
-/// Import the latest ROR release into the lake. Blocking: call it outside
-/// an async runtime (commonmeta's HTTP client is blocking).
+/// Import ROR releases into the lake: the latest, or those `selection`
+/// asks for, oldest first. Blocking: call it outside an async runtime
+/// (commonmeta's HTTP client is blocking).
 pub fn import(options: ImportOptions) -> Result<(), Error> {
-    let release = latest_release()?;
-    let schema = release.version.schema();
-    tracing::info!(
-        version = %release.version,
-        date = %release.date,
-        doi = %release.doi,
-        file = %release.filename,
-        %schema,
-        "ROR release"
-    );
+    let releases = select(&options.selection, latest_release()?)?;
+    if releases.len() > 1 {
+        tracing::info!(
+            count = releases.len(),
+            from = %releases[0].version,
+            to = %releases[releases.len() - 1].version,
+            "ROR releases"
+        );
+    }
 
     if let Some(output) = &options.output {
         std::fs::create_dir_all(output)?;
-        let zip = download(&release)?;
-        let zip_out = output.join(&release.filename);
-        std::fs::copy(&zip, &zip_out)?;
-        let parquet_out = output.join(release.parquet_name());
-        let rows = to_parquet(&records_json(&zip)?, &parquet_out, &release.version)?;
-        tracing::info!(
-            zip = %zip_out.display(),
-            parquet = %parquet_out.display(),
-            rows,
-            "wrote the ROR release"
-        );
+        for release in &releases {
+            log_release(release);
+            let zip = download(release)?;
+            let zip_out = output.join(&release.filename);
+            std::fs::copy(&zip, &zip_out)?;
+            let parquet_out = output.join(release.parquet_name());
+            let rows = to_parquet(&records_json(&zip)?, &parquet_out, &release.version)?;
+            tracing::info!(
+                zip = %zip_out.display(),
+                parquet = %parquet_out.display(),
+                rows,
+                "wrote the ROR release"
+            );
+        }
         return Ok(());
     }
 
     if options.dry_run {
-        println!(
-            "would download {} ({}), convert its JSON to Parquet, store both in \
-             <bucket>/{SOURCES}/{}/, and create {schema}.{ORGANIZATIONS} and {schema}.{RELEASE}",
-            release.filename, release.doi, release.version
-        );
+        for release in &releases {
+            let schema = release.version.schema();
+            println!(
+                "would download {} ({}), convert its JSON to Parquet, store both in \
+                 <bucket>/{SOURCES}/{}/, and create {schema}.{ORGANIZATIONS} and {schema}.{RELEASE}",
+                release.filename, release.doi, release.version
+            );
+        }
         println!("then: hazine ror setup  (views in the {VIEW_SCHEMA} schema)");
         return Ok(());
     }
 
     let runner = Runner::service(LINUX_ONLY)?;
-    let (versions, _) = parse_catalog(&runner.run(true, &catalog_sql())?);
-    if versions.contains(&release.version) && !options.force {
-        tracing::info!(%schema, "this version is imported already (--force imports it again)");
-        return Ok(());
-    }
+    let (imported, _) = parse_catalog(&runner.run(true, &catalog_sql())?);
     let data_path = runner
         .env("HAZINE_DATA_PATH")
         .ok_or_else(|| Error::InvalidSetting {
             name: "hazine.env",
             reason: "has no HAZINE_DATA_PATH; rerun hazine setup".into(),
-        })?;
-    let archive = archive_dir(data_path, &release.version)?;
+        })?
+        .to_string();
     let secret = crate::lake::installed_data_secret()?;
+    for release in &releases {
+        log_release(release);
+        if imported.contains(&release.version) && !options.force {
+            tracing::info!(
+                schema = %release.version.schema(),
+                "this version is imported already (--force imports it again)"
+            );
+            continue;
+        }
+        import_release(&runner, &secret, &data_path, release)?;
+    }
+    tracing::info!("point the {VIEW_SCHEMA} views at the newest with: hazine ror setup");
+    Ok(())
+}
+
+fn log_release(release: &Release) {
+    tracing::info!(
+        version = %release.version,
+        date = %release.date,
+        doi = %release.doi,
+        file = %release.filename,
+        schema = %release.version.schema(),
+        "ROR release"
+    );
+}
+
+/// Download, convert, store and import one release.
+fn import_release(
+    runner: &Runner,
+    secret: &str,
+    data_path: &str,
+    release: &Release,
+) -> Result<(), Error> {
+    let schema = release.version.schema();
+    let archive = archive_dir(data_path, &release.version)?;
     let account = runner.account().ok_or(Error::Unsupported(LINUX_ONLY))?;
 
-    let zip = download(&release)?;
+    let zip = download(release)?;
     // The service account reads both files from a directory of its own.
     let dir = TempDir::new_in(&Path::new(setup::HOME).join("tmp"))?;
     let zip_copy = dir.path().join(&release.filename);
@@ -510,7 +748,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
     tracing::info!(%archive, %schema, "uploading and importing");
     let output = runner.run(
         true,
-        &import_sql(&secret, &release, dir.path(), &archive, records),
+        &import_sql(secret, release, dir.path(), &archive, records),
     )?;
     let rows = last_count(&output);
     if rows != Some(records) {
@@ -523,7 +761,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         %schema,
         rows = records,
         source = %format!("{archive}{}", release.filename),
-        "ROR release imported; point the {VIEW_SCHEMA} views at it with: hazine ror setup"
+        "ROR release imported"
     );
     Ok(())
 }
@@ -566,7 +804,7 @@ pub fn setup(options: SetupOptions) -> Result<(), Error> {
         }
         None => newest.clone(),
     };
-    let sql = views_sql(&version);
+    let sql = views_sql(&version, &versions);
     if options.dry_run {
         print!("{sql}");
         return Ok(());
@@ -575,7 +813,9 @@ pub fn setup(options: SetupOptions) -> Result<(), Error> {
     tracing::info!(
         %version,
         schema = %version.schema(),
-        "the {VIEW_SCHEMA} schema now shows this version, e.g. FROM {VIEW_SCHEMA}.{ORGANIZATIONS}"
+        imported = versions.len(),
+        "the {VIEW_SCHEMA} schema now shows this version, e.g. FROM {VIEW_SCHEMA}.{ORGANIZATIONS}; \
+         {VIEW_SCHEMA}.history and {VIEW_SCHEMA}.releases hold every imported version"
     );
     Ok(())
 }
@@ -752,7 +992,7 @@ mod tests {
         let names: Vec<String> = versions.iter().map(Version::to_string).collect();
         assert_eq!(names, ["v2.16", "v2.9"], "v2.17 lacks its release table");
         assert_eq!(views, ["organizations", "release"]);
-        let sql = views_sql(&versions[0]);
+        let sql = views_sql(&versions[0], &versions);
         assert!(
             sql.contains(
                 "CREATE OR REPLACE VIEW ror.organizations AS FROM ror_v2_16.organizations;"
@@ -760,5 +1000,50 @@ mod tests {
         );
         assert!(sql.contains("CREATE OR REPLACE VIEW ror.release AS FROM ror_v2_16.release;"));
         assert!(sql.starts_with("BEGIN;") && sql.ends_with("COMMIT;\n"));
+        assert!(sql.contains(
+            "CREATE OR REPLACE VIEW ror.releases AS\n  FROM ror_v2_9.release\n  UNION ALL BY NAME FROM ror_v2_16.release;"
+        ), "oldest first:\n{sql}");
+        assert!(sql.contains(
+            "SELECT r.version, r.release_date, o.* FROM ror_v2_16.organizations AS o, ror_v2_16.release AS r;"
+        ));
+    }
+
+    const VERSIONS_PAGE: &str = r#"{"hits": {"total": 4, "hits": [
+      {"id": 24378467, "metadata": {"version": "v2.16", "publication_date": "2026-11-19"},
+       "files": [{"key": "v2.16-2026-11-19-ror-data.zip", "links": {"self": "https://zenodo.org/api/records/24378467/files/v2.16-2026-11-19-ror-data.zip/content"}}]},
+      {"id": 17953395, "metadata": {"version": "v2.0", "publication_date": "2025-12-16"},
+       "files": [{"key": "v2.0-2025-12-16-ror-data.zip", "links": {"self": "https://zenodo.org/api/records/17953395/files/v2.0-2025-12-16-ror-data.zip/content"}}]},
+      {"id": 17703052, "metadata": {"version": "v1.74", "publication_date": "2025-11-24"},
+       "files": [{"key": "v1.74-2025-11-24-ror-data.zip", "links": {"self": "https://zenodo.org/x"}}]},
+      {"id": 1, "metadata": {"version": "v2.5", "publication_date": "2026-03-31"}, "files": []}
+    ]}}"#;
+
+    #[test]
+    fn zenodo_lists_versions_from_v2_0() {
+        let (releases, entries, total) = parse_versions_page(VERSIONS_PAGE).unwrap();
+        assert_eq!((entries, total), (4, 4));
+        let names: Vec<String> = releases.iter().map(|r| r.version.to_string()).collect();
+        assert_eq!(names, ["v2.16", "v2.0"], "v1.74 is older, v2.5 has no zip");
+        assert_eq!(releases[1].doi, "10.5281/zenodo.17953395");
+        assert!(
+            releases[1]
+                .download_url
+                .ends_with("/v2.0-2025-12-16-ror-data.zip/content")
+        );
+    }
+
+    #[test]
+    fn versions_before_v2_0_are_refused() {
+        let latest = Release::from_zenodo(zenodo()).unwrap();
+        let refused =
+            |selection: Selection| select(&selection, latest.clone()).unwrap_err().to_string();
+        assert!(refused(Selection::Since("v1.74".into())).contains("older than v2.0"));
+        assert!(
+            refused(Selection::Releases(vec!["v2.3".into(), "v1.50".into()]))
+                .contains("older than v2.0")
+        );
+        let only_latest =
+            select(&Selection::Releases(vec!["v2.16".into()]), latest.clone()).unwrap();
+        assert_eq!(only_latest[0].version, latest.version, "no listing needed");
     }
 }

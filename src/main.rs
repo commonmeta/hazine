@@ -224,13 +224,22 @@ enum OrcidCommand {
 
 #[derive(Subcommand)]
 enum RorCommand {
-    /// Import the latest ROR release (Zenodo, 10.5281/zenodo.6347574) into
-    /// the lake, as schema ror_<version>, e.g. ror_v2_16.
+    /// Import the latest ROR release (Zenodo, 10.5281/zenodo.6347574), or
+    /// older ones, into the lake, as schema ror_<version>, e.g. ror_v2_16.
     ///
     /// The JSON in the release's zip is converted to Parquet; the zip and the
     /// Parquet file are both stored in the lake's bucket, under
     /// sources/ror/<version>/. A version already imported is skipped.
     Import {
+        /// These versions, comma-separated, e.g. v2.3,v2.7 [default: the
+        /// latest]. v2.0 is the oldest hazine imports.
+        #[arg(long, value_delimiter = ',', conflicts_with = "since")]
+        release: Vec<String>,
+
+        /// This version and every later one, e.g. v2.0, oldest first.
+        #[arg(long, value_name = "VERSION")]
+        since: Option<String>,
+
         /// Import again, though this version is imported.
         #[arg(long)]
         force: bool,
@@ -246,7 +255,8 @@ enum RorCommand {
         dry_run: bool,
     },
     /// Point the views in the ror schema (ror.organizations, ror.release) at
-    /// an imported version.
+    /// an imported version; ror.history and ror.releases show every imported
+    /// version, to compare them.
     Setup {
         /// The version, e.g. v2.16 [default: the newest imported].
         #[arg(long)]
@@ -690,10 +700,17 @@ async fn main() -> ExitCode {
             // commonmeta's HTTP client is blocking: off the async runtime.
             let result = tokio::task::spawn_blocking(move || match command {
                 RorCommand::Import {
+                    release,
+                    since,
                     force,
                     output,
                     dry_run,
                 } => hazine::ror::import(hazine::ror::ImportOptions {
+                    selection: match (since, release.is_empty()) {
+                        (Some(since), _) => hazine::ror::Selection::Since(since),
+                        (None, false) => hazine::ror::Selection::Releases(release),
+                        (None, true) => hazine::ror::Selection::Latest,
+                    },
                     force,
                     output,
                     dry_run,
