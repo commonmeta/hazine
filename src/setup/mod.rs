@@ -544,10 +544,22 @@ fn install_extensions(account: &Account) -> Result<(), Error> {
 fn check_lake(account: &Account, storage: &Storage, env_file: &str) -> Result<(), Error> {
     let env: Vec<(String, String)> = render::parse_env(env_file).into_iter().collect();
     let output = duckdb_as(account, &render::check_sql(storage), &env)
-        .map_err(|error| Error::LakeCheck(error.to_string()))?;
+        .map_err(|error| Error::LakeCheck(with_hint(error.to_string())))?;
     tracing::info!(data_path = %storage.data_path, "the lake attaches");
     tracing::debug!(%output, "lake check");
     Ok(())
+}
+
+/// `message`, with a likely cause added for errors that don't say it.
+fn with_hint(message: String) -> String {
+    if message.contains("timeout expired") {
+        format!(
+            "{message}\nhint: Postgres did not answer; does its firewall allow this \
+             host's IPv4 and IPv6 addresses?"
+        )
+    } else {
+        message
+    }
 }
 
 /// Create `path` if needed, and set its mode and owner.
@@ -751,6 +763,15 @@ mod tests {
         for bad in ["", "db example", "db'x"] {
             assert!(host(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn connect_timeouts_get_a_hint() {
+        assert!(with_hint("x: timeout expired".into()).contains("firewall"));
+        assert_eq!(
+            with_hint("password authentication failed".into()),
+            "password authentication failed"
+        );
     }
 
     #[test]

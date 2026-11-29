@@ -525,6 +525,7 @@ mod tests {
             ("PGUSER", "hazine"),
             ("PGPASSWORD", "p@ss$word\""),
             ("PGSSLMODE", "verify-full"),
+            ("PGCONNECT_TIMEOUT", "10"),
             ("HAZINE_DATA_PATH", "s3://lake/hazine/"),
             ("HAZINE_S3_ENDPOINT", "aws"),
             ("HAZINE_S3_REGION", "eu-central"),
