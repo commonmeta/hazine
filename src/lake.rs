@@ -37,6 +37,20 @@ pub(crate) fn installed_data_secret() -> Result<String, Error> {
     data_secret(&std::fs::read_to_string(Path::new(ETC).join("init.sql"))?)
 }
 
+/// Whether the installed data secret uses TLS (`USE_SSL false` turns it
+/// off, as `hazine setup --s3-use-ssl false` writes it).
+pub(crate) fn installed_use_ssl() -> Result<bool, Error> {
+    Ok(!uses_plain_http(&installed_data_secret()?))
+}
+
+fn uses_plain_http(secret: &str) -> bool {
+    secret.lines().any(|line| {
+        line.trim()
+            .trim_end_matches(',')
+            .eq_ignore_ascii_case("USE_SSL false")
+    })
+}
+
 /// What an import's DuckDB (and its converter) may use.
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -203,6 +217,13 @@ mod tests {
             "CREATE SECRET hazine_data (\n    TYPE s3,\n    SCOPE 's3://lake'\n);"
         );
         assert!(data_secret("SELECT 1;").is_err());
+    }
+
+    #[test]
+    fn plain_http_is_read_from_the_secret() {
+        assert!(uses_plain_http("CREATE SECRET x (\n    USE_SSL false\n);"));
+        assert!(!uses_plain_http("CREATE SECRET x (\n    USE_SSL true\n);"));
+        assert!(!uses_plain_http("CREATE SECRET x (TYPE s3);"));
     }
 
     #[test]

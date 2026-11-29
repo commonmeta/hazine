@@ -190,6 +190,56 @@ SELECT name, locations[1].geonames_details.country_code AS country
 FROM ror.organizations WHERE list_contains(types, 'funder') LIMIT 5;
 ```
 
+## ORCID
+
+hazine can import the [ORCID Public Data File](https://info.orcid.org/documentation/integration-guide/working-with-bulk-data/)
+summaries (CC0), which ORCID publishes once a year on figshare as
+`ORCID_<year>_<batch>_summaries.tar.gz` (about 50 GB, one XML record per iD).
+On the server, as root, in `tmux` (a full release takes hours):
+
+```sh
+sudo hazine orcid import --dry-run   # the archive found and what would happen
+sudo hazine orcid import             # or --file /path/to/ORCID_2026_10_summaries.tar.gz
+sudo hazine orcid setup              # point the orcid views at it
+```
+
+Without `--file`, `import` takes the newest archive in commonmeta's cache
+(root's `~/.cache/commonmeta/orcid`, and under sudo the invoking user's).
+If there's none, it downloads the latest release from figshare into that
+cache. It converts the archive to Parquet, one row per record: the iD, the
+error code of a locked record's `<error:error>` stub, the person as
+[commonmeta](https://commonmeta.org) reads it (names, affiliations with ROR
+IDs, identifiers, URLs, country), and the record's XML unchanged. A damaged
+or truncated archive stops the import. The original archive and the Parquet
+parts (1M records each) both go into the lake's bucket:
+
+```
+s3://<bucket>/sources/orcid/2026_10/ORCID_2026_10_summaries.tar.gz
+s3://<bucket>/sources/orcid/2026_10/ORCID_2026_10_summaries/part-00000.parquet
+```
+
+The import then creates the schema `orcid_<version>` (e.g. `orcid_2026_10`)
+with the tables `people` (the persons, without the XML) and `release`
+(counts and file paths), in one transaction. A version that's already
+imported is skipped (`--force` imports it again). `--threads` and
+`--memory-limit` default to half the CPUs and a fifth of RAM. `--output <dir>`
+writes the Parquet parts to a local directory instead, without a lake, on any
+OS.
+
+`setup` creates views in the `orcid` schema on the newest imported version
+(or `--release 2026_10`). The XML (with works, fundings and the rest of the
+record) stays queryable in the Parquet parts:
+
+```sql
+FROM orcid.release;
+SELECT family_name, a.name AS organization
+FROM orcid.people, unnest(affiliations) AS t(a)
+WHERE a.identifier = 'https://ror.org/05gq02987' LIMIT 5;
+SET VARIABLE orcid_files = (SELECT parquet_files FROM orcid.release);
+SELECT orcid, xml FROM read_parquet(getvariable('orcid_files'))
+WHERE orcid = '0000-0002-1825-0097';
+```
+
 ## Configuration
 
 Precedence: flags > environment > defaults. See `hazine setup --help` and

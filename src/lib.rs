@@ -22,10 +22,13 @@
 pub mod error;
 mod lake;
 pub mod openalex;
+pub mod orcid;
 pub mod ror;
+mod s3;
 pub mod setup;
 pub mod supervisor;
 mod tempdir;
+mod tls;
 pub mod token;
 pub mod ui;
 

@@ -20,12 +20,22 @@ path = "src/main.rs"
 arrow-json = "60"
 arrow-schema = "60"
 clap = { version = "4", features = ["derive", "env"] }
-# The ROR release lookup on Zenodo and the cached download.
+# The ROR (Zenodo) and ORCID (figshare) release lookups, the cached
+# downloads, and the ORCID XML reader.
 commonmeta = "0.12.30"
+# Flate2, tar and rayon as commonmeta's: ORCID's tar.gz, read and parsed in
+# parallel.
+flate2 = "1"
+# S3 uploads too big for DuckDB, with ring like commonmeta (no aws-lc).
+object_store = { version = "0.14", default-features = false, features = ["aws-base", "reqwest", "ring", "tokio"] }
 # ROR's JSON to Parquet. Versions as commonmeta's, so they are built once.
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+rayon = "1"
 rpassword = "7"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+tar = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = [
   "io-util",

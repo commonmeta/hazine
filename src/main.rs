@@ -62,6 +62,10 @@ enum Command {
     /// the server, as root).
     #[command(subcommand)]
     Ror(RorCommand),
+    /// Import the ORCID Public Data File summaries into the lake, and query
+    /// them (on the server, as root).
+    #[command(subcommand)]
+    Orcid(OrcidCommand),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -105,6 +109,59 @@ struct ServeArgs {
     /// (and exits non-zero, for the service manager to see).
     #[arg(long, env = "HAZINE_MAX_FAILURES", default_value_t = 5)]
     max_failures: u32,
+}
+
+#[derive(Subcommand)]
+enum OrcidCommand {
+    /// Import an ORCID summaries archive (ORCID_<year>_<batch>_summaries.tar.gz)
+    /// into the lake, as schema orcid_<year>_<batch>, e.g. orcid_2026_10.
+    ///
+    /// The archive and its Parquet version (parts of 1M records, with each
+    /// record's XML) are both stored in the lake's bucket, under
+    /// sources/orcid/<version>/. Without --file, the latest release on
+    /// figshare is looked for in commonmeta's cache (root's, and the sudo
+    /// user's ~/.cache/commonmeta/orcid), and downloaded if missing. Takes
+    /// hours for a full release (about 50 GB); run it in tmux. A version
+    /// already imported is skipped.
+    Import {
+        /// The summaries archive [default: the latest release, from the
+        /// cache].
+        #[arg(long)]
+        file: Option<PathBuf>,
+
+        /// Import again, though this version is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Threads for parsing and for DuckDB [default: half the CPUs].
+        #[arg(long)]
+        threads: Option<usize>,
+
+        /// DuckDB memory_limit for creating the tables, e.g. 30GB [default: a
+        /// fifth of RAM].
+        #[arg(long)]
+        memory_limit: Option<String>,
+
+        /// Only write the Parquet parts to this directory; no lake, no root,
+        /// any OS.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["force", "dry_run"])]
+        output: Option<PathBuf>,
+
+        /// Show the archive and what would be imported; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the orcid schema (orcid.people, orcid.release) at
+    /// an imported version.
+    Setup {
+        /// The version, e.g. 2026_10 [default: the newest imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -596,6 +653,42 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine ror panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Orcid(command) => {
+            // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
+            // the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || match command {
+                OrcidCommand::Import {
+                    file,
+                    force,
+                    threads,
+                    memory_limit,
+                    output,
+                    dry_run,
+                } => hazine::orcid::import(hazine::orcid::ImportOptions {
+                    file,
+                    force,
+                    threads,
+                    memory_limit,
+                    output,
+                    dry_run,
+                }),
+                OrcidCommand::Setup { release, dry_run } => {
+                    hazine::orcid::setup(hazine::orcid::SetupOptions { release, dry_run })
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine orcid failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine orcid panicked");
                     ExitCode::FAILURE
                 }
             }
