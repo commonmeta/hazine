@@ -10,7 +10,7 @@ repository = "https://github.com/commonmeta/hazine"
 readme = "README.md"
 keywords = ["duckdb", "ducklake", "quack", "ssh", "server"]
 categories = ["database", "command-line-utilities"]
-exclude = ["/target", "/.claude"]
+exclude = ["/target", "/.claude", "/assets"]
 
 [[bin]]
 name = "hazine"

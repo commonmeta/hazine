@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hazine-bus-dark.png">
+    <img src="assets/hazine-bus.png" alt="hazine: a double-decker bus" width="200">
+  </picture>
+</p>
+
 # hazine
 
 hazine runs a [DuckDB](https://duckdb.org) server that speaks the Quack
