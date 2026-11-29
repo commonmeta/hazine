@@ -1442,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "hazine"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arrow-json",
  "arrow-schema",
