@@ -1,9 +1,9 @@
-# /etc/systemd/system/hazine.service
+# /etc/systemd/system/hazine.service, written by `hazine setup`.
 [Unit]
 Description=hazine: DuckDB Quack server for DuckLake (localhost only)
-After=network-online.target postgresql.service
+# The DuckLake catalog (Postgres) and data (S3) are on other hosts
+After=network-online.target
 Wants=network-online.target
-Requires=postgresql.service
 
 [Service]
 Type=simple
@@ -23,8 +23,8 @@ RestartSec=5
 KillMode=mixed
 TimeoutStopSec=45
 
-# Resource limits (keep below physical RAM; DuckDB's own memory_limit is lower)
-MemoryMax=160G
+# Resource limits (below physical RAM; DuckDB's own memory_limit is lower)
+MemoryMax={{memory_max}}
 LimitNOFILE=65536
 
 # Hardening
@@ -39,8 +39,7 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-# Outbound traffic stays allowed so httpfs can read remote files. If nothing
-# needs it, add: IPAddressDeny=any and IPAddressAllow=localhost
+# Outbound traffic stays allowed: the catalog and the data are remote.
 
 [Install]
 WantedBy=multi-user.target

@@ -6,6 +6,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
+use hazine::setup::{self, Catalog, SslMode, Storage, UrlStyle};
 use hazine::{Config, supervisor, token};
 
 /// Run a DuckDB Quack server for DuckLake on localhost.
@@ -41,6 +42,12 @@ enum LogFormat {
 enum Command {
     /// Start DuckDB with the init file and keep it serving Quack.
     Serve(ServeArgs),
+    /// Install and configure hazine, DuckDB and the systemd service (as root,
+    /// on Linux). Rerun to change settings; existing secrets are kept.
+    ///
+    /// Give secrets through environment variables rather than flags, which
+    /// other users can see in the process list; missing ones are asked for.
+    Setup(Box<SetupArgs>),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -61,7 +68,9 @@ struct ServeArgs {
     #[arg(long, env = "HAZINE_INIT", default_value = "/etc/hazine/init.sql")]
     init: PathBuf,
 
-    /// A DuckDB database file to open; in memory without one.
+    /// The main database: a DuckDB file, or a DuckLake such as
+    /// ducklake:postgres: (what hazine setup configures); in memory without
+    /// one. Every Quack session uses it by default.
     #[arg(long, env = "HAZINE_DATABASE")]
     database: Option<PathBuf>,
 
@@ -82,6 +91,164 @@ struct ServeArgs {
     /// (and exits non-zero, for the service manager to see).
     #[arg(long, env = "HAZINE_MAX_FAILURES", default_value_t = 5)]
     max_failures: u32,
+}
+
+#[derive(Args)]
+struct SetupArgs {
+    /// Postgres host holding the DuckLake catalog.
+    #[arg(long, env = "HAZINE_PG_HOST", help_heading = "Catalog (Postgres)")]
+    pg_host: String,
+
+    #[arg(
+        long,
+        env = "HAZINE_PG_PORT",
+        default_value_t = 5432,
+        help_heading = "Catalog (Postgres)"
+    )]
+    pg_port: u16,
+
+    #[arg(
+        long,
+        env = "HAZINE_PG_DATABASE",
+        default_value = "ducklake",
+        help_heading = "Catalog (Postgres)"
+    )]
+    pg_database: String,
+
+    #[arg(
+        long,
+        env = "HAZINE_PG_USER",
+        default_value = "hazine",
+        help_heading = "Catalog (Postgres)"
+    )]
+    pg_user: String,
+
+    /// Kept from the existing env file if not given.
+    #[arg(
+        long,
+        env = "HAZINE_PG_PASSWORD",
+        hide_env_values = true,
+        help_heading = "Catalog (Postgres)"
+    )]
+    pg_password: Option<String>,
+
+    /// TLS to Postgres (libpq's sslmode).
+    #[arg(
+        long,
+        env = "HAZINE_PG_SSLMODE",
+        value_enum,
+        default_value = "require",
+        help_heading = "Catalog (Postgres)"
+    )]
+    pg_sslmode: SslMode,
+
+    /// Where DuckLake writes Parquet files: s3://bucket/prefix/
+    #[arg(long, env = "HAZINE_DATA_PATH", help_heading = "Data (S3)")]
+    data_path: String,
+
+    /// S3 endpoint, host[:port], for providers other than AWS.
+    #[arg(long, env = "HAZINE_S3_ENDPOINT", help_heading = "Data (S3)")]
+    s3_endpoint: Option<String>,
+
+    #[arg(
+        long,
+        env = "HAZINE_S3_REGION",
+        default_value = "us-east-1",
+        help_heading = "Data (S3)"
+    )]
+    s3_region: String,
+
+    /// vhost (AWS and most providers) or path (MinIO, SeaweedFS, ...).
+    #[arg(
+        long,
+        env = "HAZINE_S3_URL_STYLE",
+        value_enum,
+        default_value = "vhost",
+        help_heading = "Data (S3)"
+    )]
+    s3_url_style: UrlStyle,
+
+    /// Use HTTPS to the endpoint.
+    #[arg(long, env = "HAZINE_S3_USE_SSL", default_value_t = true, action = clap::ArgAction::Set, help_heading = "Data (S3)")]
+    s3_use_ssl: bool,
+
+    /// Kept from the existing env file if not given.
+    #[arg(
+        long,
+        env = "HAZINE_S3_KEY_ID",
+        hide_env_values = true,
+        help_heading = "Data (S3)"
+    )]
+    s3_key_id: Option<String>,
+
+    /// Kept from the existing env file if not given.
+    #[arg(
+        long,
+        env = "HAZINE_S3_SECRET",
+        hide_env_values = true,
+        help_heading = "Data (S3)"
+    )]
+    s3_secret: Option<String>,
+
+    /// The DuckDB CLI release to install (2.0 or later).
+    #[arg(long, env = "HAZINE_DUCKDB_VERSION", default_value = "2.0.1")]
+    duckdb_version: String,
+
+    /// Where Quack listens. Must be a loopback address.
+    #[arg(long, env = "HAZINE_QUACK_ADDR", default_value = "127.0.0.1:1294")]
+    quack_addr: SocketAddr,
+
+    /// DuckDB threads [default: the number of CPUs].
+    #[arg(long)]
+    threads: Option<usize>,
+
+    /// DuckDB memory_limit, e.g. 100GB [default: 80% of RAM].
+    #[arg(long)]
+    memory_limit: Option<String>,
+
+    /// systemd MemoryMax for the service, e.g. 112G [default: 90% of RAM].
+    #[arg(long)]
+    memory_max: Option<String>,
+
+    /// Configure, but do not enable or restart the service.
+    #[arg(long)]
+    no_start: bool,
+
+    /// Print what would be done and the files that would be written (secrets
+    /// redacted); change nothing.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+impl SetupArgs {
+    fn into_options(self) -> Result<setup::Options, hazine::Error> {
+        Ok(setup::Options {
+            catalog: Catalog {
+                host: self.pg_host,
+                port: self.pg_port,
+                database: self.pg_database,
+                user: self.pg_user,
+                sslmode: self.pg_sslmode,
+            },
+            storage: Storage {
+                data_path: setup::render::data_path(&self.data_path)?,
+                endpoint: self.s3_endpoint.filter(|e| !e.is_empty()),
+                region: self.s3_region,
+                url_style: self.s3_url_style,
+                use_ssl: self.s3_use_ssl,
+            },
+            pg_password: self.pg_password,
+            s3_key_id: self.s3_key_id,
+            s3_secret: self.s3_secret,
+            duckdb_version: self.duckdb_version,
+            quack_addr: self.quack_addr,
+            threads: self.threads,
+            memory_limit: self.memory_limit,
+            memory_max: self.memory_max,
+            start: !self.no_start,
+            dry_run: self.dry_run,
+        })
+    }
 }
 
 impl From<ServeArgs> for Config {
@@ -144,6 +311,13 @@ async fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 tracing::error!(%error, "hazine failed");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Setup(args) => match args.into_options().and_then(setup::run) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!(%error, "setup failed");
                 ExitCode::FAILURE
             }
         },

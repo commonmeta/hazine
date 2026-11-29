@@ -32,6 +32,35 @@ pub enum Error {
     #[error("DuckDB exited {count} times in a row before Quack was listening; giving up")]
     GaveUp { count: u32 },
 
+    /// `hazine setup` changes the system and must run as root.
+    #[error("hazine setup must run as root (try sudo, or --dry-run)")]
+    NotRoot,
+
+    /// Something this host or build cannot do.
+    #[error("{0}")]
+    Unsupported(&'static str),
+
+    /// A setting has a value that cannot be used.
+    #[error("{name}: {reason}")]
+    InvalidSetting { name: &'static str, reason: String },
+
+    /// A secret was neither given nor found in the existing env file, and
+    /// there is no terminal to ask for it.
+    #[error("{name} is not set: give it as a flag or environment variable")]
+    MissingSecret { name: String },
+
+    /// A program setup runs failed.
+    #[error("{program} failed ({status}): {detail}")]
+    Command {
+        program: String,
+        status: String,
+        detail: String,
+    },
+
+    /// The DuckLake catalog or data could not be reached with the settings.
+    #[error("the lake does not attach with these settings: {0}")]
+    LakeCheck(String),
+
     #[error(transparent)]
     Io(#[from] io::Error),
 }

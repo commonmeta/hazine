@@ -10,12 +10,17 @@
 //! It needs the DuckDB 2.0 CLI or later with the `quack` extension installed
 //! (`INSTALL quack;`).
 //!
+//! `hazine setup` installs and configures all of this on a Linux host with
+//! systemd, for a catalog in a remote Postgres and data in S3-compatible
+//! object storage.
+//!
 //! Quack listens on a loopback address only, and hazine refuses any other:
 //! clients reach it through an SSH tunnel.
 //!
 //! [Quack]: https://github.com/duckdb/duckdb-quack-infra
 
 pub mod error;
+pub mod setup;
 pub mod supervisor;
 pub mod token;
 

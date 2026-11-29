@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -17,8 +18,7 @@ use crate::Error;
 /// listen, e.g. `127.0.0.1:1294`. The init file passes it to `quack_serve`.
 pub const QUACK_ADDR_ENV: &str = "HAZINE_QUACK_ADDR";
 
-/// The environment variable holding the Quack access token. hazine never
-/// reads it except to redact it from DuckDB's output.
+/// The environment variable holding the Quack access token.
 pub const TOKEN_ENV: &str = "QUACK_TOKEN";
 
 /// The oldest DuckDB major version hazine runs (for `-no-agent` and the
@@ -142,9 +142,12 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     config.validate()?;
     let version = check_version(&config).await?;
     tracing::info!(%version, duckdb = %config.duckdb.display(), "found DuckDB");
-    let secret = std::env::var(TOKEN_ENV)
-        .ok()
-        .filter(|token| !token.is_empty());
+    // hazine reads the secrets only to blank them out of DuckDB's output.
+    let secrets: Arc<[String]> = crate::setup::render::SECRET_ENVS
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|value| !value.is_empty())
+        .collect();
     let mut shutdown = std::pin::pin!(shutdown);
     let mut failures = 0;
     let mut backoff = config.restart_delay;
@@ -154,7 +157,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                 addr: config.quack_addr,
             });
         }
-        let (status, ready) = match run_once(&config, secret.as_deref(), shutdown.as_mut()).await? {
+        let (status, ready) = match run_once(&config, &secrets, shutdown.as_mut()).await? {
             Outcome::Stopped => return Ok(()),
             Outcome::Exited { status, ready } => (status, ready),
         };
@@ -184,7 +187,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
 /// Start DuckDB once and wait for it to exit or for `shutdown`.
 async fn run_once(
     config: &Config,
-    secret: Option<&str>,
+    secrets: &Arc<[String]>,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
 ) -> Result<Outcome, Error> {
     let mut child = config.command().spawn().map_err(|source| Error::Spawn {
@@ -200,8 +203,8 @@ async fn run_once(
     );
     // Held, never written to: the CLI serves until its stdin closes.
     let stdin = child.stdin.take();
-    forward(child.stdout.take(), "stdout", secret);
-    forward(child.stderr.take(), "stderr", secret);
+    forward(child.stdout.take(), "stdout", secrets.clone());
+    forward(child.stderr.take(), "stderr", secrets.clone());
 
     let mut listening = std::pin::pin!(wait_listening(config.quack_addr));
     let mut ready = false;
@@ -257,21 +260,20 @@ async fn stop(
     }
 }
 
-/// Log each line DuckDB writes to `stream`, with `secret` blanked out.
+/// Log each line DuckDB writes to `stream`, with `secrets` blanked out.
 fn forward(
     reader: Option<impl AsyncRead + Unpin + Send + 'static>,
     stream: &'static str,
-    secret: Option<&str>,
+    secrets: Arc<[String]>,
 ) {
     let Some(reader) = reader else { return };
-    let secret = secret.map(str::to_owned);
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         loop {
             let line = lines
                 .next_line()
                 .await
-                .map(|line| line.map(|line| redact(line, secret.as_deref())));
+                .map(|line| line.map(|line| redact(line, &secrets)));
             match line {
                 Ok(Some(line)) if stream == "stderr" => {
                     tracing::warn!(target: "duckdb", stream, "{line}");
@@ -287,12 +289,15 @@ fn forward(
     });
 }
 
-/// `line` with every occurrence of `secret` replaced.
-fn redact(line: String, secret: Option<&str>) -> String {
-    match secret {
-        Some(secret) if line.contains(secret) => line.replace(secret, "[REDACTED]"),
-        _ => line,
-    }
+/// `line` with every occurrence of each secret replaced.
+fn redact(line: String, secrets: &[String]) -> String {
+    secrets.iter().fold(line, |line, secret| {
+        if line.contains(secret.as_str()) {
+            line.replace(secret.as_str(), "[REDACTED]")
+        } else {
+            line
+        }
+    })
 }
 
 /// Whether something accepts connections on `addr`.
@@ -365,11 +370,12 @@ mod tests {
     #[test]
     fn the_token_is_redacted() {
         let line = "| quack:127.0.0.1:1294 | s3cr3t |".to_string();
+        let secrets = ["s3cr3t".to_string(), "1294".to_string()];
         assert_eq!(
-            redact(line.clone(), Some("s3cr3t")),
-            "| quack:127.0.0.1:1294 | [REDACTED] |"
+            redact(line.clone(), &secrets),
+            "| quack:127.0.0.1:[REDACTED] | [REDACTED] |"
         );
-        assert_eq!(redact(line.clone(), None), line);
+        assert_eq!(redact(line.clone(), &[]), line);
     }
 
     #[test]
