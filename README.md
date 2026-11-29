@@ -220,9 +220,17 @@ sudo hazine orcid setup              # point the orcid views at it
 ```
 
 Without `--file`, `import` takes the newest archive in commonmeta's cache
-(root's `~/.cache/commonmeta/orcid`, and under sudo the invoking user's).
-If there's none, it downloads the latest release from figshare into that
-cache. It converts the archive to Parquet, one row per record: the iD, the
+(root's `~/.cache/commonmeta/orcid`, and under sudo the invoking user's),
+unless figshare has a newer one. Otherwise it downloads the latest release
+from figshare into that cache.
+
+Earlier years can be imported too, to compare them: `--release
+2023_10,2024_10` imports those, and `--since 2020_10` imports every year from
+2020 on. Each archive is taken from the cache if it's there, otherwise
+downloaded (16 GB for 2020, growing to 57 GB for 2026). An archive hazine
+downloads is removed once it's imported, since its original is in the bucket
+then; `--keep-downloads` keeps it. 2020 is the oldest year: 2019's archive is
+named otherwise, and earlier years' use other formats. It converts the archive to Parquet, one row per record: the iD, the
 error code of a locked record's `<error:error>` stub, the person as
 [commonmeta](https://commonmeta.org) reads it (names, affiliations with ROR
 IDs, identifiers, URLs, country), and the record's XML unchanged. A damaged
@@ -243,14 +251,20 @@ writes the Parquet parts to a local directory instead, without a lake, on any
 OS.
 
 `setup` creates views in the `orcid` schema on the newest imported version
-(or `--release 2026_10`). The XML (with works, fundings and the rest of the
-record) stays queryable in the Parquet parts:
+(or `--release 2026_10`). It also creates `orcid.releases` and
+`orcid.history` over every imported version (`history` is each version's
+people, with its `version`). Rerun `setup` after importing or dropping a
+version. The XML (with works, fundings and the rest of the record) stays
+queryable in the Parquet parts:
 
 ```sql
 FROM orcid.release;
 SELECT family_name, a.name AS organization
 FROM orcid.people, unnest(affiliations) AS t(a)
 WHERE a.identifier = 'https://ror.org/05gq02987' LIMIT 5;
+SELECT version, count(*) AS people,
+       count(*) FILTER (WHERE len(affiliations) > 0) AS with_affiliation
+FROM orcid.history GROUP BY ALL ORDER BY version;
 SET VARIABLE orcid_files = (SELECT parquet_files FROM orcid.release);
 SELECT orcid, xml FROM read_parquet(getvariable('orcid_files'))
 WHERE orcid = '0000-0002-1825-0097';

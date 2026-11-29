@@ -176,16 +176,31 @@ enum OrcidCommand {
     ///
     /// The archive and its Parquet version (parts of 1M records, with each
     /// record's XML) are both stored in the lake's bucket, under
-    /// sources/orcid/<version>/. Without --file, the latest release on
-    /// figshare is looked for in commonmeta's cache (root's, and the sudo
-    /// user's ~/.cache/commonmeta/orcid), and downloaded if missing. Takes
-    /// hours for a full release (about 50 GB); run it in tmux. A version
-    /// already imported is skipped.
+    /// sources/orcid/<version>/. Without --file, the newest archive in
+    /// commonmeta's cache (root's, and the sudo user's
+    /// ~/.cache/commonmeta/orcid) is imported, unless figshare has a newer
+    /// one; --release and --since import earlier years (from 2020_10), from
+    /// the cache or downloaded. Takes hours for a full release (about 50 GB);
+    /// run it in tmux. A version already imported is skipped.
     Import {
         /// The summaries archive [default: the latest release, from the
         /// cache].
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["release", "since"])]
         file: Option<PathBuf>,
+
+        /// These releases, comma-separated, e.g. 2024_10,2025_10 [default:
+        /// the latest]. 2020_10 is the oldest hazine imports.
+        #[arg(long, value_delimiter = ',', conflicts_with = "since")]
+        release: Vec<String>,
+
+        /// This release and every later one, e.g. 2020_10, oldest first.
+        #[arg(long, value_name = "VERSION")]
+        since: Option<String>,
+
+        /// Keep the archives downloaded from figshare (they are removed once
+        /// imported: their originals are in the lake's bucket).
+        #[arg(long)]
+        keep_downloads: bool,
 
         /// Import again, though this version is imported.
         #[arg(long)]
@@ -210,7 +225,8 @@ enum OrcidCommand {
         dry_run: bool,
     },
     /// Point the views in the orcid schema (orcid.people, orcid.release) at
-    /// an imported version.
+    /// an imported version; orcid.history and orcid.releases show every
+    /// imported version, to compare them.
     Setup {
         /// The version, e.g. 2026_10 [default: the newest imported].
         #[arg(long)]
@@ -738,6 +754,9 @@ async fn main() -> ExitCode {
             let result = tokio::task::spawn_blocking(move || match command {
                 OrcidCommand::Import {
                     file,
+                    release,
+                    since,
+                    keep_downloads,
                     force,
                     threads,
                     memory_limit,
@@ -745,6 +764,12 @@ async fn main() -> ExitCode {
                     dry_run,
                 } => hazine::orcid::import(hazine::orcid::ImportOptions {
                     file,
+                    selection: match (since, release.is_empty()) {
+                        (Some(since), _) => hazine::orcid::Selection::Since(since),
+                        (None, false) => hazine::orcid::Selection::Releases(release),
+                        (None, true) => hazine::orcid::Selection::Latest,
+                    },
+                    keep_downloads,
                     force,
                     threads,
                     memory_limit,

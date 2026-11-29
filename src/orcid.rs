@@ -25,7 +25,7 @@ use std::time::Instant;
 use arrow_schema::{DataType, Field, Fields, Schema};
 use commonmeta::{Entity, Person};
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::cache;
@@ -130,16 +130,328 @@ struct Source {
     version: Version,
     path: PathBuf,
     size: u64,
+    /// Downloaded by this run, so it may be removed once imported.
+    downloaded: bool,
 }
 
-/// The latest release on figshare: its version, download URL and size.
-fn latest_release() -> Result<(Version, String, u64), Error> {
+/// ORCID's figshare group: one article per year's Public Data File.
+const FIGSHARE_GROUP: u64 = 8907;
+
+/// The oldest year whose summaries archive hazine reads: 2019's is named
+/// otherwise, and earlier years' hold other formats.
+const OLDEST_YEAR: u16 = 2020;
+
+/// A release's summaries archive on figshare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Remote {
+    version: Version,
+    url: String,
+    size: u64,
+    /// The article's DOI.
+    doi: String,
+}
+
+#[derive(Deserialize)]
+struct Article {
+    id: u64,
+    title: String,
+    #[serde(default)]
+    doi: String,
+    #[serde(default)]
+    files: Vec<ArticleFile>,
+}
+
+#[derive(Deserialize)]
+struct ArticleFile {
+    name: String,
+    size: u64,
+    download_url: String,
+}
+
+fn figshare(url: &str) -> Result<String, Error> {
     crate::tls::init();
-    let release = commonmeta::fetch_latest_orcid_release().map_err(|error| {
-        Error::Import(format!("looking up the ORCID release on figshare: {error}"))
-    })?;
-    let version = Version::from_filename(&release.filename)?;
-    Ok((version, release.download_url, release.size_bytes))
+    commonmeta::blocking_client_builder()
+        .user_agent(concat!("hazine/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .and_then(|client| client.get(url).send())
+        .and_then(|response| response.error_for_status())
+        .and_then(|response| response.text())
+        .map_err(|e| Error::Import(format!("figshare: {url}: {e}")))
+}
+
+/// The year of each "ORCID Public Data File <year>" article in a page of the
+/// group's articles, with its id.
+fn parse_articles(json: &str) -> Result<Vec<(u16, u64)>, Error> {
+    let articles: Vec<Article> = serde_json::from_str(json)
+        .map_err(|e| Error::Import(format!("figshare's list of ORCID articles: {e}")))?;
+    Ok(articles
+        .into_iter()
+        .filter_map(|article| {
+            let year = article
+                .title
+                .trim()
+                .strip_prefix("ORCID Public Data File ")?;
+            Some((year.parse().ok()?, article.id))
+        })
+        .collect())
+}
+
+/// The years ORCID has published from [`OLDEST_YEAR`] on, oldest first,
+/// with their articles.
+fn articles() -> Result<Vec<(u16, u64)>, Error> {
+    let mut found = Vec::new();
+    for page in 1..=20 {
+        let json = figshare(&format!(
+            "https://api.figshare.com/v2/articles?group={FIGSHARE_GROUP}&page_size=100&page={page}"
+        ))?;
+        let articles = parse_articles(&json)?;
+        let empty = serde_json::from_str::<Vec<serde_json::Value>>(&json)
+            .map(|page| page.is_empty())
+            .unwrap_or(true);
+        found.extend(articles);
+        if empty {
+            break;
+        }
+    }
+    found.retain(|(year, _)| *year >= OLDEST_YEAR);
+    found.sort();
+    found.dedup_by_key(|(year, _)| *year);
+    Ok(found)
+}
+
+/// The summaries archive of an article.
+fn parse_article(json: &str) -> Result<Remote, Error> {
+    let article: Article = serde_json::from_str(json)
+        .map_err(|e| Error::Import(format!("a figshare article: {e}")))?;
+    let file = article
+        .files
+        .into_iter()
+        .find(|file| Version::from_filename(&file.name).is_ok())
+        .ok_or_else(|| {
+            Error::Import(format!(
+                "{:?} has no ORCID_<year>_<batch>_summaries.tar.gz",
+                article.title
+            ))
+        })?;
+    Ok(Remote {
+        version: Version::from_filename(&file.name)?,
+        url: file.download_url,
+        size: file.size,
+        doi: article.doi,
+    })
+}
+
+fn remote(article: u64) -> Result<Remote, Error> {
+    parse_article(&figshare(&format!(
+        "https://api.figshare.com/v2/articles/{article}"
+    ))?)
+}
+
+/// Which ORCID releases to import.
+#[derive(Debug, Clone, Default)]
+pub enum Selection {
+    /// The newest archive in the cache, unless figshare has a newer one.
+    #[default]
+    Latest,
+    /// These, e.g. `2024_10`.
+    Releases(Vec<String>),
+    /// This one and every later one.
+    Since(String),
+}
+
+/// A release to import: an archive on this host, or one to download.
+#[derive(Debug, Clone)]
+enum Planned {
+    Local(Source),
+    Remote(Remote),
+}
+
+impl Planned {
+    fn version(&self) -> Version {
+        match self {
+            Planned::Local(source) => source.version,
+            Planned::Remote(remote) => remote.version,
+        }
+    }
+}
+
+fn too_old(version: Version) -> Error {
+    Error::InvalidSetting {
+        name: "ORCID version",
+        reason: format!(
+            "{version} is older than {OLDEST_YEAR}: earlier archives are named or laid out \
+             otherwise, and hazine doesn't import them"
+        ),
+    }
+}
+
+/// What `selection` asks for, among versions.
+fn selects(selection: &Selection) -> Result<Box<dyn Fn(Version) -> bool>, Error> {
+    match selection {
+        Selection::Latest => Ok(Box::new(|_| true)),
+        Selection::Since(since) => {
+            let since = Version::parse(since)?;
+            if since.year < OLDEST_YEAR {
+                return Err(too_old(since));
+            }
+            Ok(Box::new(move |v| v >= since))
+        }
+        Selection::Releases(versions) => {
+            let versions = versions
+                .iter()
+                .map(|v| Version::parse(v))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(old) = versions.iter().find(|v| v.year < OLDEST_YEAR) {
+                return Err(too_old(*old));
+            }
+            Ok(Box::new(move |v| versions.contains(&v)))
+        }
+    }
+}
+
+/// The releases to import, oldest first: `file`, or what `selection` asks
+/// for, each found in a cache when it is there.
+fn plan(selection: &Selection, file: Option<&Path>) -> Result<Vec<Planned>, Error> {
+    if let Some(file) = file {
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        return Ok(vec![Planned::Local(local(
+            Version::from_filename(name)?,
+            file.to_path_buf(),
+        )?)]);
+    }
+    let wanted = selects(selection)?;
+    let dirs = cache::dirs("orcid");
+    let cached = |remote: &Remote| -> Result<Planned, Error> {
+        match dirs
+            .iter()
+            .map(|dir| dir.join(remote.version.filename()))
+            .find(|path| path.is_file())
+        {
+            Some(path) => {
+                let found = local(remote.version, path)?;
+                check_size(&found, remote.size)?;
+                Ok(Planned::Local(found))
+            }
+            None => Ok(Planned::Remote(remote.clone())),
+        }
+    };
+    let years = match articles() {
+        Ok(years) => years,
+        Err(error) => match (selection, newest_archive(&dirs)) {
+            // Offline: the newest archive in a cache will do.
+            (Selection::Latest, Some((version, path))) => {
+                tracing::warn!(%error, "cannot ask figshare; using the newest cached archive");
+                return Ok(vec![Planned::Local(local(version, path)?)]);
+            }
+            _ => return Err(error),
+        },
+    };
+    if let Selection::Latest = selection {
+        let latest = years.last().map(|(_, id)| remote(*id)).transpose()?;
+        // The newest archive in a cache, unless figshare has a newer one.
+        if let Some((version, path)) = newest_archive(&dirs)
+            && latest.as_ref().is_none_or(|l| l.version <= version)
+        {
+            let found = local(version, path)?;
+            if let Some(latest) = latest.filter(|l| l.version == version) {
+                // (A truncated copy also fails the conversion, at its end.)
+                check_size(&found, latest.size)?;
+            }
+            return Ok(vec![Planned::Local(found)]);
+        }
+        let latest = latest
+            .ok_or_else(|| Error::Import("figshare lists no ORCID Public Data File".into()))?;
+        return Ok(vec![cached(&latest)?]);
+    }
+    let mut planned = Vec::new();
+    for (year, article) in &years {
+        // An article holds its year's archive: fetch only the years wanted.
+        if !(1..=12).any(|batch| wanted(Version { year: *year, batch })) {
+            continue;
+        }
+        let remote = remote(*article)?;
+        if wanted(remote.version) {
+            planned.push(cached(&remote)?);
+        }
+    }
+    let published = || {
+        years
+            .iter()
+            .map(|(year, _)| year.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Selection::Releases(versions) = selection {
+        for version in versions {
+            let version = Version::parse(version)?;
+            if !planned.iter().any(|p| p.version() == version) {
+                return Err(Error::InvalidSetting {
+                    name: "--release",
+                    reason: format!("{version} is not on figshare, which has {}", published()),
+                });
+            }
+        }
+    }
+    if planned.is_empty() {
+        return Err(Error::InvalidSetting {
+            name: "--since",
+            reason: format!("figshare has no release that late; it has {}", published()),
+        });
+    }
+    planned.sort_by_key(Planned::version);
+    Ok(planned)
+}
+
+fn local(version: Version, path: PathBuf) -> Result<Source, Error> {
+    let size = std::fs::metadata(&path)?.len();
+    Ok(Source {
+        version,
+        path,
+        size,
+        downloaded: false,
+    })
+}
+
+/// The archive of `planned`: on this host, or downloaded into commonmeta's
+/// cache.
+fn obtain(planned: &Planned) -> Result<Source, Error> {
+    let remote = match planned {
+        Planned::Local(source) => return Ok(source.clone()),
+        Planned::Remote(remote) => remote,
+    };
+    let filename = remote.version.filename();
+    tracing::info!(
+        %filename,
+        gb = format!("{:.0}", remote.size as f64 / 1e9),
+        "downloading from figshare"
+    );
+    let (path, _) = commonmeta::io_utils::ensure_cached_path(
+        &remote.url,
+        "orcid",
+        &filename,
+        std::time::Duration::from_secs(CACHE_TTL),
+    )
+    .map_err(|error| Error::Import(format!("downloading {filename}: {error}")))?;
+    let mut found = local(remote.version, path)?;
+    found.downloaded = true;
+    check_size(&found, remote.size)?;
+    Ok(found)
+}
+
+/// Remove an archive this run downloaded, unless asked to keep it: its
+/// original is in the lake's bucket now.
+fn discard(source: &Source, keep: bool) {
+    if source.downloaded && !keep {
+        match std::fs::remove_file(&source.path) {
+            Ok(()) => tracing::info!(file = %source.path.display(), "removed the download"),
+            Err(error) => {
+                tracing::warn!(file = %source.path.display(), %error, "cannot remove the download")
+            }
+        }
+    }
 }
 
 /// The newest summaries archive in `dirs`, by version. In-progress
@@ -158,59 +470,6 @@ fn newest_archive(dirs: &[PathBuf]) -> Option<(Version, PathBuf)> {
                 .then(|| (version, entry.path()))
         })
         .max_by_key(|(version, _)| *version)
-}
-
-/// The archive to import: `file`; or the newest in a cache; or (with
-/// `download`) the latest release on figshare, downloaded into commonmeta's
-/// cache.
-fn find_source(file: Option<&Path>, download: bool) -> Result<Option<Source>, Error> {
-    let source = |version: Version, path: PathBuf| -> Result<Source, Error> {
-        let size = std::fs::metadata(&path)?.len();
-        Ok(Source {
-            version,
-            path,
-            size,
-        })
-    };
-    if let Some(file) = file {
-        let name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        return Ok(Some(source(
-            Version::from_filename(name)?,
-            file.to_path_buf(),
-        )?));
-    }
-    if let Some((version, path)) = newest_archive(&cache::dirs("orcid")) {
-        let found = source(version, path)?;
-        // A copy of the listed release must be complete. (A truncated one
-        // also fails the conversion, at its end.)
-        match latest_release() {
-            Ok((latest, _, expected)) if latest == version => check_size(&found, expected)?,
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%error, "cannot check the archive's size against figshare")
-            }
-        }
-        return Ok(Some(found));
-    }
-    if !download {
-        return Ok(None);
-    }
-    let (version, url, expected) = latest_release()?;
-    let filename = version.filename();
-    tracing::info!(%filename, gb = format!("{:.0}", expected as f64 / 1e9), "downloading from figshare");
-    let (path, _) = commonmeta::io_utils::ensure_cached_path(
-        &url,
-        "orcid",
-        &filename,
-        std::time::Duration::from_secs(CACHE_TTL),
-    )
-    .map_err(|error| Error::Import(format!("downloading {filename}: {error}")))?;
-    let found = source(version, path)?;
-    check_size(&found, expected)?;
-    Ok(Some(found))
 }
 
 /// `source` has the size figshare lists (when it lists one).
@@ -545,7 +804,7 @@ fn parse_catalog(output: &str) -> Vec<Version> {
 }
 
 /// SQL that points the views in [`VIEW_SCHEMA`] at `version`'s tables.
-fn views_sql(version: Version) -> String {
+fn views_sql(version: Version, imported: &[Version]) -> String {
     let schema = version.schema();
     let mut sql = format!("BEGIN;\nCREATE SCHEMA IF NOT EXISTS {VIEW_SCHEMA};\n");
     for table in [PEOPLE, RELEASE] {
@@ -553,6 +812,23 @@ fn views_sql(version: Version) -> String {
             "CREATE OR REPLACE VIEW {VIEW_SCHEMA}.{table} AS FROM {schema}.{table};\n"
         ));
     }
+    // Every imported version, oldest first, to compare them.
+    let mut all = imported.to_vec();
+    all.sort();
+    let union = |select: &dyn Fn(&str) -> String| {
+        all.iter()
+            .map(|v| select(&v.schema()))
+            .collect::<Vec<_>>()
+            .join("\n  UNION ALL BY NAME ")
+    };
+    sql.push_str(&format!(
+        "CREATE OR REPLACE VIEW {VIEW_SCHEMA}.releases AS\n  {};\n",
+        union(&|s| format!("FROM {s}.{RELEASE}"))
+    ));
+    sql.push_str(&format!(
+        "CREATE OR REPLACE VIEW {VIEW_SCHEMA}.history AS\n  {};\n",
+        union(&|s| format!("SELECT r.version, o.* FROM {s}.{PEOPLE} AS o, {s}.{RELEASE} AS r"))
+    ));
     sql.push_str("COMMIT;\n");
     sql
 }
@@ -560,9 +836,13 @@ fn views_sql(version: Version) -> String {
 /// What `hazine orcid import` was asked to do.
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
-    /// The summaries archive; without, the latest release from the cache,
-    /// or downloaded.
+    /// The summaries archive; without, what `selection` asks for.
     pub file: Option<PathBuf>,
+    /// Which releases, without `file`.
+    pub selection: Selection,
+    /// Keep the archives this run downloads (they are removed once
+    /// imported, their originals being in the lake's bucket).
+    pub keep_downloads: bool,
     /// Import again, though this version is imported.
     pub force: bool,
     pub threads: Option<usize>,
@@ -584,70 +864,99 @@ fn log_counts(counts: &Counts, started: Instant) {
     );
 }
 
-/// Import an ORCID summaries archive into the lake. Blocking: call it in
-/// `spawn_blocking` (the S3 client needs the Tokio runtime around it).
+/// Import ORCID summaries archives into the lake: `file`, or the releases
+/// `selection` asks for, oldest first. Blocking: call it in `spawn_blocking`
+/// (the S3 client needs the Tokio runtime around it).
 pub fn import(options: ImportOptions) -> Result<(), Error> {
     let threads = Limits::threads(options.threads)?;
-
-    if let Some(output) = &options.output {
-        let source = find_source(options.file.as_deref(), true)?
-            .expect("find_source downloads when asked to");
-        std::fs::create_dir_all(output)?;
-        let dir = output.join(source.version.stem());
-        std::fs::create_dir_all(&dir)?;
-        tracing::info!(file = %source.path.display(), version = %source.version, threads = threads, "converting");
-        let started = Instant::now();
-        let counts = convert(&source.path, &dir, source.version, threads, |part| {
-            tracing::info!(part = %part.path.display(), rows = part.rows, "wrote");
-            Ok(())
-        })?;
-        log_counts(&counts, started);
-        return Ok(());
+    let planned = plan(&options.selection, options.file.as_deref())?;
+    if planned.len() > 1 {
+        tracing::info!(
+            count = planned.len(),
+            from = %planned[0].version(),
+            to = %planned[planned.len() - 1].version(),
+            "ORCID releases"
+        );
     }
 
     if options.dry_run {
-        let (version, gb) = match find_source(options.file.as_deref(), false)? {
-            Some(source) => {
-                println!(
-                    "archive: {} ({:.1} GB)",
+        for planned in &planned {
+            let version = planned.version();
+            match planned {
+                Planned::Local(source) => println!(
+                    "{version}: {} ({:.1} GB)",
                     source.path.display(),
                     source.size as f64 / 1e9
-                );
-                (source.version, source.size as f64 / 1e9)
+                ),
+                Planned::Remote(remote) => println!(
+                    "{version}: not on this host; would download {} ({:.1} GB, {}) from figshare",
+                    version.filename(),
+                    remote.size as f64 / 1e9,
+                    remote.doi
+                ),
             }
-            None => {
-                let (version, url, size) = latest_release()?;
-                println!(
-                    "archive: not on this host; would download {} from {url}",
-                    version.filename()
-                );
-                (version, size as f64 / 1e9)
-            }
-        };
-        println!(
-            "would store it ({gb:.1} GB) and its Parquet parts in <bucket>/{SOURCES}/{version}/, \
-             and create {schema}.{PEOPLE} and {schema}.{RELEASE}",
-            schema = version.schema()
-        );
+            println!(
+                "    would store it and its Parquet parts in <bucket>/{SOURCES}/{version}/, \
+                 and create {schema}.{PEOPLE} and {schema}.{RELEASE}",
+                schema = version.schema()
+            );
+        }
         println!("then: hazine orcid setup  (views in the {VIEW_SCHEMA} schema)");
+        return Ok(());
+    }
+
+    if let Some(output) = &options.output {
+        for planned in &planned {
+            let source = obtain(planned)?;
+            let dir = output.join(source.version.stem());
+            std::fs::create_dir_all(&dir)?;
+            tracing::info!(file = %source.path.display(), version = %source.version, threads, "converting");
+            let started = Instant::now();
+            let counts = convert(&source.path, &dir, source.version, threads, |part| {
+                tracing::info!(part = %part.path.display(), rows = part.rows, "wrote");
+                Ok(())
+            })?;
+            log_counts(&counts, started);
+            discard(&source, options.keep_downloads);
+        }
         return Ok(());
     }
 
     let runner = Runner::service(LINUX_ONLY)?;
     let limits = Limits::new(options.threads, options.memory_limit.clone())?;
-    let source =
-        find_source(options.file.as_deref(), true)?.expect("find_source downloads when asked to");
-    let version = source.version;
-    let schema = version.schema();
-    if parse_catalog(&runner.run(true, &catalog_sql())?).contains(&version) && !options.force {
-        tracing::info!(%schema, "this version is imported already (--force imports it again)");
-        return Ok(());
-    }
+    let imported = parse_catalog(&runner.run(true, &catalog_sql())?);
     let secret = crate::lake::installed_data_secret()?;
     let bucket = Bucket::from_env(
         |name| runner.env(name).map(str::to_string),
         crate::lake::installed_use_ssl()?,
     )?;
+    for planned in &planned {
+        let version = planned.version();
+        if imported.contains(&version) && !options.force {
+            tracing::info!(
+                schema = %version.schema(),
+                "this version is imported already (--force imports it again)"
+            );
+            continue;
+        }
+        let source = obtain(planned)?;
+        import_one(&runner, &limits, &secret, &bucket, &source)?;
+        discard(&source, options.keep_downloads);
+    }
+    tracing::info!("point the {VIEW_SCHEMA} views at the newest with: hazine orcid setup");
+    Ok(())
+}
+
+/// Convert, store and import one archive.
+fn import_one(
+    runner: &Runner,
+    limits: &Limits,
+    secret: &str,
+    bucket: &Bucket,
+    source: &Source,
+) -> Result<(), Error> {
+    let version = source.version;
+    let schema = version.schema();
     let prefix = format!("{SOURCES}/{version}");
 
     // The Parquet parts, each uploaded and removed as soon as it is done.
@@ -665,7 +974,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
                 .unwrap_or_default()
         );
         let size = bucket.upload(&part.path, &key)?;
-        verify_size(&bucket, &key, size)?;
+        verify_size(bucket, &key, size)?;
         std::fs::remove_file(&part.path)?;
         tracing::info!(part = part.index, rows = part.rows, to = %bucket.url(&key), "uploaded");
         part_urls.push(bucket.url(&key));
@@ -694,7 +1003,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         );
         let begun = Instant::now();
         bucket.upload(&source.path, &source_key)?;
-        verify_size(&bucket, &source_key, source.size)?;
+        verify_size(bucket, &source_key, source.size)?;
         tracing::info!(
             mb_per_s = format!(
                 "{:.0}",
@@ -707,7 +1016,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
     tracing::info!(%schema, parts = part_urls.len(), "creating the tables");
     let output = runner.run(
         true,
-        &import_sql(&limits, &secret, version, &source_url, &part_urls, &counts),
+        &import_sql(limits, secret, version, &source_url, &part_urls, &counts),
     )?;
     let rows = last_count(&output);
     if rows != Some(counts.people) {
@@ -717,11 +1026,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
             counts.people
         )));
     }
-    tracing::info!(
-        %schema,
-        people = counts.people,
-        "ORCID release imported; point the {VIEW_SCHEMA} views at it with: hazine orcid setup"
-    );
+    tracing::info!(%schema, people = counts.people, "ORCID release imported");
     Ok(())
 }
 
@@ -775,7 +1080,7 @@ pub fn setup(options: SetupOptions) -> Result<(), Error> {
         }
         None => newest,
     };
-    let sql = views_sql(version);
+    let sql = views_sql(version, &versions);
     if options.dry_run {
         print!("{sql}");
         return Ok(());
@@ -784,7 +1089,9 @@ pub fn setup(options: SetupOptions) -> Result<(), Error> {
     tracing::info!(
         %version,
         schema = %version.schema(),
-        "the {VIEW_SCHEMA} schema now shows this version, e.g. FROM {VIEW_SCHEMA}.{PEOPLE}"
+        imported = versions.len(),
+        "the {VIEW_SCHEMA} schema now shows this version, e.g. FROM {VIEW_SCHEMA}.{PEOPLE}; \
+         {VIEW_SCHEMA}.history and {VIEW_SCHEMA}.releases hold every imported version"
     );
     Ok(())
 }
@@ -896,6 +1203,55 @@ mod tests {
     <error:developer-message>409 Conflict: The ORCID record is locked and cannot be edited. ORCID 0009-0009-8592-7000</error:developer-message>
 </error:error>
 "#;
+
+    #[test]
+    fn figshare_lists_the_years_and_their_archives() {
+        let page = r#"[
+          {"id": 34697766, "title": "ORCID Public Data File 2026", "doi": "10.23640/07243.34697766.v1"},
+          {"id": 8340689, "title": "ORCID Public Data File 2014", "doi": ""},
+          {"id": 1, "title": "ORCID Annual Report", "doi": ""}
+        ]"#;
+        assert_eq!(
+            parse_articles(page).unwrap(),
+            [(2026, 34697766), (2014, 8340689)]
+        );
+        let article = r#"{"id": 34697766, "title": "ORCID Public Data File 2026",
+          "doi": "10.23640/07243.34697766.v1", "files": [
+            {"name": "ORCID_2026_10_activities_0.tar.gz", "size": 1, "download_url": "https://x/1"},
+            {"name": "ORCID_2026_10_summaries.tar.gz", "size": 57300000000, "download_url": "https://ndownloader.figshare.com/files/2"}
+          ]}"#;
+        let remote = parse_article(article).unwrap();
+        assert_eq!(remote.version.to_string(), "2026_10");
+        assert_eq!(remote.size, 57_300_000_000);
+        assert_eq!(remote.url, "https://ndownloader.figshare.com/files/2");
+        let old = r#"{"id": 9988322, "title": "ORCID Public Data File 2019", "doi": "",
+          "files": [{"name": "ORCID_2019_summaries.tar.gz", "size": 1, "download_url": "https://x"}]}"#;
+        assert!(
+            parse_article(old).is_err(),
+            "2019's archive is named otherwise"
+        );
+    }
+
+    #[test]
+    fn releases_before_2020_are_refused() {
+        let error = |selection: Selection| selects(&selection).err().unwrap().to_string();
+        assert!(error(Selection::Since("2019_10".into())).contains("older than 2020"));
+        assert!(
+            error(Selection::Releases(vec![
+                "2024_10".into(),
+                "2018_10".into()
+            ]))
+            .contains("older than 2020")
+        );
+        let since = selects(&Selection::Since("2023_10".into())).unwrap();
+        assert!(
+            since(Version::parse("2024_10").unwrap()) && !since(Version::parse("2022_10").unwrap())
+        );
+        let these = selects(&Selection::Releases(vec!["2021_10".into()])).unwrap();
+        assert!(
+            these(Version::parse("2021_10").unwrap()) && !these(Version::parse("2022_10").unwrap())
+        );
+    }
 
     #[test]
     fn records_are_read_and_stubs_recognized() {
@@ -1065,7 +1421,13 @@ mod tests {
             ["2026_10", "2025_10"],
             "2027_10 lacks its release table"
         );
-        let sql = views_sql(versions[0]);
+        let sql = views_sql(versions[0], &versions);
+        assert!(sql.contains(
+            "CREATE OR REPLACE VIEW orcid.releases AS\n  FROM orcid_2025_10.release\n  UNION ALL BY NAME FROM orcid_2026_10.release;"
+        ), "oldest first:\n{sql}");
+        assert!(sql.contains(
+            "SELECT r.version, o.* FROM orcid_2026_10.people AS o, orcid_2026_10.release AS r;"
+        ));
         assert!(sql.contains("CREATE OR REPLACE VIEW orcid.people AS FROM orcid_2026_10.people;"));
         assert!(
             sql.contains("CREATE OR REPLACE VIEW orcid.release AS FROM orcid_2026_10.release;")
