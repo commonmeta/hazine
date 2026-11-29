@@ -66,6 +66,10 @@ enum Command {
     /// them (on the server, as root).
     #[command(subcommand)]
     Orcid(OrcidCommand),
+    /// Import the COMET enrichments of DataCite records into the lake, and
+    /// query them (on the server, as root).
+    #[command(subcommand)]
+    Comet(CometCommand),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -109,6 +113,60 @@ struct ServeArgs {
     /// (and exits non-zero, for the service manager to see).
     #[arg(long, env = "HAZINE_MAX_FAILURES", default_value_t = 5)]
     max_failures: u32,
+}
+
+#[derive(Subcommand)]
+enum CometCommand {
+    /// Import the current COMET enrichments (Hugging Face,
+    /// cometadata/comet-datacite-enrichment-layer-ingest-format) into the
+    /// lake, as schema comet_<date>_<commit>, e.g. comet_2026_02_06_6f4066e.
+    ///
+    /// The version is the dataset's latest commit that changed a data file.
+    /// Its three JSON Lines files are taken from commonmeta's cache (root's,
+    /// and the sudo user's ~/.cache/commonmeta/comet) when they have that
+    /// version's sizes, or downloaded there. Each is converted to Parquet; the
+    /// files and the Parquet parts are stored in the lake's bucket, under
+    /// sources/comet/<version>/. A version already imported is skipped.
+    Import {
+        /// A directory with the three files [default: commonmeta's cache].
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+
+        /// Import again, though this version is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Threads for parsing and for DuckDB [default: half the CPUs].
+        #[arg(long)]
+        threads: Option<usize>,
+
+        /// DuckDB memory_limit for creating the tables, e.g. 30GB [default: a
+        /// fifth of RAM].
+        #[arg(long)]
+        memory_limit: Option<String>,
+
+        /// Only write the Parquet parts to this directory; no lake, no root,
+        /// any OS.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["force", "dry_run"])]
+        output: Option<PathBuf>,
+
+        /// Show the version, the files found and what would be imported;
+        /// change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the comet schema (comet.enrichments, comet.release)
+    /// at an imported version.
+    Setup {
+        /// The version, e.g. 2026_02_06_6f4066e [default: the newest
+        /// imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -689,6 +747,42 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine orcid panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Comet(command) => {
+            // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
+            // the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || match command {
+                CometCommand::Import {
+                    dir,
+                    force,
+                    threads,
+                    memory_limit,
+                    output,
+                    dry_run,
+                } => hazine::comet::import(hazine::comet::ImportOptions {
+                    dir,
+                    force,
+                    threads,
+                    memory_limit,
+                    output,
+                    dry_run,
+                }),
+                CometCommand::Setup { release, dry_run } => {
+                    hazine::comet::setup(hazine::comet::SetupOptions { release, dry_run })
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine comet failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine comet panicked");
                     ExitCode::FAILURE
                 }
             }

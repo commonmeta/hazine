@@ -240,6 +240,50 @@ SELECT orcid, xml FROM read_parquet(getvariable('orcid_files'))
 WHERE orcid = '0000-0002-1825-0097';
 ```
 
+## COMET
+
+hazine can import the [COMET](https://cometadata.org) enrichments of DataCite
+records (CC0), which COMET publishes on
+[Hugging Face](https://huggingface.co/datasets/cometadata/comet-datacite-enrichment-layer-ingest-format)
+as three JSON Lines files in DataCite's enrichment ingest format (about
+12 GB). There's one line per change to one field of a DataCite record:
+author affiliations, preprint matching and resource types. On the server,
+as root, in `tmux`:
+
+```sh
+sudo hazine comet import --dry-run   # the version and the files found
+sudo hazine comet import             # or --dir /path/to/the/three/files
+sudo hazine comet setup              # point the comet views at it
+```
+
+The dataset has no releases, so a version is the dataset's latest commit that
+changed a data file, e.g. `2026_02_06_6f4066e` (edits to its README don't
+count). `import` uses the files in commonmeta's cache (root's
+`~/.cache/commonmeta/comet`, and under sudo the invoking user's) when they
+have that version's sizes, or downloads them there. It converts each file to
+Parquet, one row per line, with the original and enriched values as JSON
+text, unchanged. A line hazine can't read, or a key it doesn't know, stops
+the import. The original files and the Parquet parts both go into the lake's
+bucket:
+
+```
+s3://<bucket>/sources/comet/2026_02_06_6f4066e/author_affiliations_enrichments_datacite_format.jsonl
+s3://<bucket>/sources/comet/2026_02_06_6f4066e/author_affiliations_enrichments_datacite_format/part-00000.parquet
+```
+
+The import then creates the schema `comet_<version>` with the tables
+`enrichments` (all three kinds, with the values as `JSON`) and `release`
+(the commit, counts per kind, file paths), in one transaction. A version
+that's already imported is skipped (`--force` imports it again); `--output
+<dir>` writes the Parquet parts to a local directory instead.
+
+```sql
+FROM comet.release;
+SELECT kind, field, action, count(*) FROM comet.enrichments GROUP BY ALL;
+SELECT doi, enriched_value->>'$.affiliation[0].name' AS affiliation
+FROM comet.enrichments WHERE kind = 'author_affiliations' LIMIT 5;
+```
+
 ## Configuration
 
 Precedence: flags > environment > defaults. See `hazine setup --help` and

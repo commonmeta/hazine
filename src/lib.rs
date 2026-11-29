@@ -20,6 +20,7 @@
 //! [Quack]: https://github.com/duckdb/duckdb-quack-infra
 
 mod cache;
+pub mod comet;
 pub mod error;
 mod lake;
 pub mod openalex;
