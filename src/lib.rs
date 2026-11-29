@@ -22,6 +22,7 @@
 pub mod error;
 pub mod setup;
 pub mod supervisor;
+mod tempdir;
 pub mod token;
 
 pub use error::Error;

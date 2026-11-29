@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 
 pub use render::{Catalog, Resources, Secrets, SslMode, Storage, UrlStyle};
 
+use crate::tempdir::TempDir;
 use crate::{Error, token};
 
 /// The service account DuckDB runs as.
@@ -669,31 +670,6 @@ fn effective_uid() -> Result<u32, Error> {
         .find_map(|line| line.strip_prefix("Uid:"))
         .and_then(|ids| ids.split_whitespace().nth(1)?.parse().ok())
         .ok_or(Error::Unsupported("cannot read the effective uid"))
-}
-
-/// A directory removed when dropped.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Result<Self, Error> {
-        let path = std::env::temp_dir().join(format!("hazine-setup-{}", token::generate(12)?));
-        // create_dir, not create_dir_all: fail rather than reuse a directory
-        // someone else made.
-        std::fs::create_dir(&path)?;
-        Ok(TempDir(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            tracing::warn!(path = %self.0.display(), %error, "cannot remove temporary directory");
-        }
-    }
 }
 
 #[cfg(test)]

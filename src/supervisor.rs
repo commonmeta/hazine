@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
@@ -93,16 +93,16 @@ impl Config {
     }
 }
 
-/// Check that `config.duckdb` is a DuckDB CLI of version 2.0 or later.
-pub async fn check_version(config: &Config) -> Result<String, Error> {
-    let output = Command::new(&config.duckdb)
+/// Check that `duckdb` is a DuckDB CLI of version 2.0 or later.
+pub async fn check_version(duckdb: &Path) -> Result<String, Error> {
+    let output = Command::new(duckdb)
         .arg("-version")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .output()
         .await
         .map_err(|source| Error::Spawn {
-            program: config.duckdb.clone(),
+            program: duckdb.to_path_buf(),
             source,
         })?;
     let text = String::from_utf8_lossy(&output.stdout);
@@ -114,7 +114,7 @@ pub async fn check_version(config: &Config) -> Result<String, Error> {
     match parse_major(&version) {
         Some(major) if output.status.success() && major >= MIN_DUCKDB_MAJOR => Ok(version),
         _ => Err(Error::UnsupportedVersion {
-            program: config.duckdb.clone(),
+            program: duckdb.to_path_buf(),
             found: text.trim().to_string(),
         }),
     }
@@ -140,7 +140,7 @@ enum Outcome {
 /// listening — so that a service manager sees the failure.
 pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(), Error> {
     config.validate()?;
-    let version = check_version(&config).await?;
+    let version = check_version(&config.duckdb).await?;
     tracing::info!(%version, duckdb = %config.duckdb.display(), "found DuckDB");
     // hazine reads the secrets only to blank them out of DuckDB's output.
     let secrets: Arc<[String]> = crate::setup::render::SECRET_ENVS
