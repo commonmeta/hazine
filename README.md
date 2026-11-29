@@ -54,16 +54,22 @@ database, so every Quack session uses it without `USE` or qualified names.
    machine's CPUs and RAM
 7. enables and starts the service
 
-Setup asks for the Postgres password and the S3 keys, without echoing them.
-For unattended runs, pass them as `HAZINE_PG_PASSWORD`, `HAZINE_S3_KEY_ID` and
-`HAZINE_S3_SECRET` in the environment. Flags work too, but other users can
-see them in the process list.
+Setup asks for anything it needs that isn't given as a flag:
+
+- the Postgres host
+- the data path
+- the S3 endpoint, region and URL style
+- the Postgres password and the S3 keys, without echoing them
+
+It offers the values from the last run as defaults. For Hetzner Object
+Storage, the endpoint is `<location>.your-objectstorage.com`; setup then
+suggests the location as the region (e.g. `fsn1`) and `path` as the URL style.
+For unattended runs, pass the secrets as `HAZINE_PG_PASSWORD`,
+`HAZINE_S3_KEY_ID` and `HAZINE_S3_SECRET` in the environment. Flags work too,
+but other users can see them in the process list.
 
 ```sh
-sudo ~/.cargo/bin/hazine setup \
-    --pg-host db.example.org --pg-database ducklake --pg-user hazine \
-    --data-path s3://my-bucket/lake/ \
-    --s3-endpoint fsn1.your-objectstorage.com --s3-region fsn1 --s3-url-style path
+sudo ~/.cargo/bin/hazine setup --pg-database ducklake --pg-user hazine
 ```
 
 Add `--dry-run` to see the plan and the files first (secrets redacted, no root

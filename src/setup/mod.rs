@@ -9,7 +9,8 @@
 
 pub mod render;
 
-use std::io::{IsTerminal, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -76,7 +77,12 @@ pub fn run(options: Options) -> Result<(), Error> {
     let env_path = Path::new(ETC).join("hazine.env");
     let secrets = secrets(&options, &env_path)?;
     let init_sql = render::init_sql(&options.storage, &resources);
-    let env_file = render::env_file(&secrets, &options.catalog, options.quack_addr)?;
+    let env_file = render::env_file(
+        &secrets,
+        &options.catalog,
+        &options.storage,
+        options.quack_addr,
+    )?;
     let unit_file = render::unit_file(&resources);
 
     if options.dry_run {
@@ -88,6 +94,7 @@ pub fn run(options: Options) -> Result<(), Error> {
                 s3_secret: "[REDACTED]".into(),
             },
             &options.catalog,
+            &options.storage,
             options.quack_addr,
         )?;
         print_plan(
@@ -198,15 +205,7 @@ fn parse_meminfo(meminfo: &str) -> Option<u64> {
 /// The secrets: given now, else from the existing env file, else asked for.
 /// The Quack token is kept, or generated.
 fn secrets(options: &Options, env_path: &Path) -> Result<Secrets, Error> {
-    let existing = match std::fs::read_to_string(env_path) {
-        Ok(content) => render::parse_env(&content),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
-        Err(error) if options.dry_run => {
-            tracing::debug!(%error, "cannot read the env file");
-            Default::default()
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let existing = read_env(env_path, options.dry_run)?;
     let pick = |given: &Option<String>, name: &str, prompt: &str| -> Result<String, Error> {
         if let Some(value) = given.as_ref().filter(|v| !v.is_empty()) {
             return Ok(value.clone());
@@ -223,7 +222,7 @@ fn secrets(options: &Options, env_path: &Path) -> Result<Secrets, Error> {
                 return Ok(value);
             }
         }
-        Err(Error::MissingSecret { name: name.into() })
+        Err(Error::MissingSetting { name: name.into() })
     };
     let quack_token = match existing.get("QUACK_TOKEN").filter(|v| !v.is_empty()) {
         Some(token) => token.clone(),
@@ -239,6 +238,105 @@ fn secrets(options: &Options, env_path: &Path) -> Result<Secrets, Error> {
             "S3 secret access key",
         )?,
     })
+}
+
+/// The variables in the env file at `path`; none if it does not exist. In a
+/// dry run, which may run without root, an unreadable file counts as none.
+fn read_env(path: &Path, dry_run: bool) -> Result<HashMap<String, String>, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(render::parse_env(&content)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(error) if dry_run => {
+            tracing::debug!(%error, "cannot read the env file");
+            Ok(HashMap::new())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The variables in the existing `/etc/hazine/hazine.env`, to offer earlier
+/// values as defaults.
+pub fn existing_env(dry_run: bool) -> Result<HashMap<String, String>, Error> {
+    read_env(&Path::new(ETC).join("hazine.env"), dry_run)
+}
+
+/// A setting that was given, or else asked for on the terminal, offering
+/// `existing` (from an earlier setup) as the default. Without a terminal,
+/// `existing` is used if there is one. `check` validates and normalises; a
+/// bad answer is asked again, a bad given value is an error.
+pub fn setting(
+    given: Option<String>,
+    existing: Option<&str>,
+    name: &str,
+    prompt: &str,
+    check: impl Fn(&str) -> Result<String, Error>,
+) -> Result<String, Error> {
+    if let Some(value) = given.filter(|v| !v.is_empty()) {
+        return check(&value);
+    }
+    let existing = existing.filter(|v| !v.is_empty());
+    if std::io::stdin().is_terminal() {
+        return ask(
+            &mut std::io::stdin().lock(),
+            &mut std::io::stderr(),
+            existing,
+            prompt,
+            check,
+        )?
+        .ok_or_else(|| Error::MissingSetting { name: name.into() });
+    }
+    match existing {
+        Some(value) => check(value),
+        None => Err(Error::MissingSetting { name: name.into() }),
+    }
+}
+
+/// Ask for a value until `check` accepts it. An empty answer takes `default`.
+/// `None` if input ends first.
+fn ask(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    default: Option<&str>,
+    prompt: &str,
+    check: impl Fn(&str) -> Result<String, Error>,
+) -> Result<Option<String>, Error> {
+    loop {
+        match default {
+            Some(default) => write!(output, "{prompt} [{default}]: ")?,
+            None => write!(output, "{prompt}: ")?,
+        }
+        output.flush()?;
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            writeln!(output)?;
+            return Ok(None);
+        }
+        let answer = match (line.trim(), default) {
+            ("", Some(default)) => default,
+            ("", None) => continue,
+            (answer, _) => answer,
+        };
+        match check(answer) {
+            Ok(value) => return Ok(Some(value)),
+            Err(error) => writeln!(output, "  {error}")?,
+        }
+    }
+}
+
+/// A host name or address: not empty, no spaces or quotes.
+pub fn host(value: &str) -> Result<String, Error> {
+    let value = value.trim();
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\'')
+    {
+        return Err(Error::InvalidSetting {
+            name: "Postgres host",
+            reason: format!("{value:?} is not a host name or address"),
+        });
+    }
+    Ok(value.to_string())
 }
 
 /// Print what setup would do, and the files it would write.
@@ -607,6 +705,52 @@ mod tests {
             Some(Account { uid: 999, gid: 997 })
         );
         assert_eq!(lookup_account(passwd, "nobody"), None);
+    }
+
+    fn answers(input: &str, default: Option<&str>) -> (Option<String>, String) {
+        let mut output = Vec::new();
+        let value = ask(
+            &mut std::io::Cursor::new(input),
+            &mut output,
+            default,
+            "Data path",
+            render::data_path,
+        )
+        .unwrap();
+        (value, String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn asking_takes_the_answer_or_the_default() {
+        let (value, prompt) = answers("s3://lake/x\n", Some("s3://old/"));
+        assert_eq!(value.as_deref(), Some("s3://lake/x/"));
+        assert_eq!(prompt, "Data path [s3://old/]: ");
+
+        let (value, _) = answers("\n", Some("s3://old/"));
+        assert_eq!(value.as_deref(), Some("s3://old/"));
+    }
+
+    #[test]
+    fn asking_repeats_until_the_answer_is_valid() {
+        let (value, prompt) = answers("\nlake\ns3://lake\n", None);
+        assert_eq!(value.as_deref(), Some("s3://lake/"));
+        assert_eq!(prompt.matches("Data path: ").count(), 3, "{prompt}");
+        assert!(prompt.contains("does not start with s3://"), "{prompt}");
+    }
+
+    #[test]
+    fn asking_gives_up_when_input_ends() {
+        let (value, _) = answers("lake\n", None);
+        assert_eq!(value, None);
+    }
+
+    #[test]
+    fn hosts_are_checked() {
+        assert_eq!(host(" db.example.org ").unwrap(), "db.example.org");
+        assert_eq!(host("10.0.0.5").unwrap(), "10.0.0.5");
+        for bad in ["", "db example", "db'x"] {
+            assert!(host(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

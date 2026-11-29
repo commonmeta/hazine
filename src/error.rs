@@ -44,10 +44,12 @@ pub enum Error {
     #[error("{name}: {reason}")]
     InvalidSetting { name: &'static str, reason: String },
 
-    /// A secret was neither given nor found in the existing env file, and
-    /// there is no terminal to ask for it.
-    #[error("{name} is not set: give it as a flag or environment variable")]
-    MissingSecret { name: String },
+    /// A setting or secret was neither given nor found in the existing env
+    /// file, and there is no terminal to ask for it.
+    #[error(
+        "{name} is not set: give it as a flag or environment variable, or run setup in a terminal"
+    )]
+    MissingSetting { name: String },
 
     /// A program setup runs failed.
     #[error("{program} failed ({status}): {detail}")]

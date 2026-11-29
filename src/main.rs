@@ -95,9 +95,9 @@ struct ServeArgs {
 
 #[derive(Args)]
 struct SetupArgs {
-    /// Postgres host holding the DuckLake catalog.
+    /// Postgres host holding the DuckLake catalog [asked for if not given].
     #[arg(long, env = "HAZINE_PG_HOST", help_heading = "Catalog (Postgres)")]
-    pg_host: String,
+    pg_host: Option<String>,
 
     #[arg(
         long,
@@ -142,31 +142,30 @@ struct SetupArgs {
     )]
     pg_sslmode: SslMode,
 
-    /// Where DuckLake writes Parquet files: s3://bucket/prefix/
+    /// Where DuckLake writes Parquet files: s3://bucket/prefix/ [asked for if
+    /// not given].
     #[arg(long, env = "HAZINE_DATA_PATH", help_heading = "Data (S3)")]
-    data_path: String,
+    data_path: Option<String>,
 
-    /// S3 endpoint, host[:port], for providers other than AWS.
+    /// S3 endpoint, host[:port], e.g. fsn1.your-objectstorage.com for
+    /// Hetzner, or "aws" [asked for if not given].
     #[arg(long, env = "HAZINE_S3_ENDPOINT", help_heading = "Data (S3)")]
     s3_endpoint: Option<String>,
 
-    #[arg(
-        long,
-        env = "HAZINE_S3_REGION",
-        default_value = "us-east-1",
-        help_heading = "Data (S3)"
-    )]
-    s3_region: String,
+    /// S3 region, e.g. fsn1 for Hetzner in Falkenstein [asked for if not
+    /// given; default: the Hetzner location, else us-east-1].
+    #[arg(long, env = "HAZINE_S3_REGION", help_heading = "Data (S3)")]
+    s3_region: Option<String>,
 
-    /// vhost (AWS and most providers) or path (MinIO, SeaweedFS, ...).
+    /// vhost or path [asked for if not given; default: path with an
+    /// endpoint, vhost for AWS].
     #[arg(
         long,
         env = "HAZINE_S3_URL_STYLE",
         value_enum,
-        default_value = "vhost",
         help_heading = "Data (S3)"
     )]
-    s3_url_style: UrlStyle,
+    s3_url_style: Option<UrlStyle>,
 
     /// Use HTTPS to the endpoint.
     #[arg(long, env = "HAZINE_S3_USE_SSL", default_value_t = true, action = clap::ArgAction::Set, help_heading = "Data (S3)")]
@@ -222,19 +221,66 @@ struct SetupArgs {
 
 impl SetupArgs {
     fn into_options(self) -> Result<setup::Options, hazine::Error> {
+        // Earlier values are offered as defaults when asking.
+        let existing = setup::existing_env(self.dry_run)?;
+        let pg_host = setup::setting(
+            self.pg_host,
+            existing.get("PGHOST").map(String::as_str),
+            "--pg-host",
+            "Postgres host (DuckLake catalog)",
+            setup::host,
+        )?;
+        let data_path = setup::setting(
+            self.data_path,
+            existing.get("HAZINE_DATA_PATH").map(String::as_str),
+            "--data-path",
+            "Data path (s3://bucket/prefix/)",
+            setup::render::data_path,
+        )?;
+        let endpoint = setup::setting(
+            self.s3_endpoint,
+            Some(existing_or(
+                &existing,
+                "HAZINE_S3_ENDPOINT",
+                setup::render::AWS,
+            )),
+            "--s3-endpoint",
+            "S3 endpoint (fsn1.your-objectstorage.com for Hetzner in Falkenstein; aws for AWS)",
+            setup::render::endpoint,
+        )?;
+        let endpoint = (endpoint != setup::render::AWS).then_some(endpoint);
+        // A Hetzner endpoint names its region; otherwise offer the last one.
+        let region_default = setup::render::region_of(endpoint.as_deref())
+            .unwrap_or_else(|| existing_or(&existing, "HAZINE_S3_REGION", "us-east-1").into());
+        let region = setup::setting(
+            self.s3_region,
+            Some(&region_default),
+            "--s3-region",
+            "S3 region",
+            setup::render::region,
+        )?;
+        let style_default = if endpoint.is_some() { "path" } else { "vhost" };
+        let url_style = setup::setting(
+            self.s3_url_style.map(|style| style.as_str().to_string()),
+            Some(existing_or(&existing, "HAZINE_S3_URL_STYLE", style_default)),
+            "--s3-url-style",
+            "S3 URL style (vhost or path)",
+            |value| setup::render::url_style(value).map(|style| style.as_str().to_string()),
+        )?;
+        let url_style = setup::render::url_style(&url_style)?;
         Ok(setup::Options {
             catalog: Catalog {
-                host: self.pg_host,
+                host: pg_host,
                 port: self.pg_port,
                 database: self.pg_database,
                 user: self.pg_user,
                 sslmode: self.pg_sslmode,
             },
             storage: Storage {
-                data_path: setup::render::data_path(&self.data_path)?,
-                endpoint: self.s3_endpoint.filter(|e| !e.is_empty()),
-                region: self.s3_region,
-                url_style: self.s3_url_style,
+                data_path,
+                endpoint,
+                region,
+                url_style,
                 use_ssl: self.s3_use_ssl,
             },
             pg_password: self.pg_password,
@@ -249,6 +295,19 @@ impl SetupArgs {
             dry_run: self.dry_run,
         })
     }
+}
+
+/// The value of `name` in the existing env file, or `fallback`.
+fn existing_or<'a>(
+    existing: &'a std::collections::HashMap<String, String>,
+    name: &str,
+    fallback: &'a str,
+) -> &'a str {
+    existing
+        .get(name)
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback)
 }
 
 impl From<ServeArgs> for Config {

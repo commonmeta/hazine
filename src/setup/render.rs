@@ -47,7 +47,8 @@ pub enum UrlStyle {
 }
 
 impl UrlStyle {
-    fn as_str(self) -> &'static str {
+    /// The name DuckDB uses.
+    pub fn as_str(self) -> &'static str {
         match self {
             UrlStyle::Vhost => "vhost",
             UrlStyle::Path => "path",
@@ -131,11 +132,89 @@ pub fn data_path(path: &str) -> Result<String, Error> {
     if path.chars().any(char::is_control) {
         return Err(invalid("contains control characters"));
     }
+    let bucket = rest.split('/').next().unwrap_or_default();
+    if bucket.ends_with(HETZNER_SUFFIX) || bucket.contains("amazonaws.com") {
+        return Err(invalid(
+            "names an endpoint, not a bucket: give the endpoint as the S3 endpoint \
+             and the path as s3://<bucket>/<prefix>/",
+        ));
+    }
     Ok(if path.ends_with('/') {
         path.to_string()
     } else {
         format!("{path}/")
     })
+}
+
+/// Hetzner Object Storage endpoints are `<location>.your-objectstorage.com`.
+const HETZNER_SUFFIX: &str = ".your-objectstorage.com";
+
+/// What to answer for the S3 endpoint to use AWS.
+pub const AWS: &str = "aws";
+
+/// An S3 endpoint, `host[:port]`, or [`AWS`]. A pasted `https://` URL is
+/// reduced to its host.
+pub fn endpoint(value: &str) -> Result<String, Error> {
+    let invalid = |reason: &str| Error::InvalidSetting {
+        name: "S3 endpoint",
+        reason: format!("{value:?} {reason}"),
+    };
+    let value = value.trim();
+    if value.eq_ignore_ascii_case(AWS) {
+        return Ok(AWS.to_string());
+    }
+    if value.starts_with("http://") {
+        return Err(invalid(
+            "uses plain HTTP: give the host only, and --s3-use-ssl false",
+        ));
+    }
+    let host = value
+        .strip_prefix("https://")
+        .unwrap_or(value)
+        .trim_end_matches('/');
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\'' || c == '/')
+    {
+        return Err(invalid("is not a host[:port]"));
+    }
+    Ok(host.to_string())
+}
+
+/// The region an endpoint implies: the location for Hetzner
+/// (`fsn1.your-objectstorage.com` is `fsn1`); none for others.
+pub fn region_of(endpoint: Option<&str>) -> Option<String> {
+    let location = endpoint?.split(':').next()?.strip_suffix(HETZNER_SUFFIX)?;
+    (!location.is_empty() && !location.contains('.')).then(|| location.to_string())
+}
+
+/// A region: a single word.
+pub fn region(value: &str) -> Result<String, Error> {
+    let value = value.trim();
+    if value.is_empty()
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(Error::InvalidSetting {
+            name: "S3 region",
+            reason: format!("{value:?} is not a region name"),
+        });
+    }
+    Ok(value.to_string())
+}
+
+/// `vhost` or `path`.
+pub fn url_style(value: &str) -> Result<UrlStyle, Error> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "vhost" => Ok(UrlStyle::Vhost),
+        "path" => Ok(UrlStyle::Path),
+        other => Err(Error::InvalidSetting {
+            name: "S3 URL style",
+            reason: format!("{other:?} is neither vhost nor path"),
+        }),
+    }
 }
 
 /// The bucket part of a checked data path, as the S3 secret's scope.
@@ -246,6 +325,7 @@ pub fn check_sql(storage: &Storage) -> String {
 pub fn env_file(
     secrets: &Secrets,
     catalog: &Catalog,
+    storage: &Storage,
     quack_addr: SocketAddr,
 ) -> Result<String, Error> {
     Ok(fill(
@@ -268,6 +348,13 @@ pub fn env_file(
                 &env_value("Postgres password", &secrets.pg_password)?,
             ),
             ("pg_sslmode", catalog.sslmode.as_str()),
+            ("data_path", &env_value("data path", &storage.data_path)?),
+            (
+                "s3_endpoint",
+                &env_value("S3 endpoint", storage.endpoint.as_deref().unwrap_or(AWS))?,
+            ),
+            ("s3_region", &env_value("S3 region", &storage.region)?),
+            ("s3_url_style", storage.url_style.as_str()),
             ("s3_key_id", &env_value("S3 key id", &secrets.s3_key_id)?),
             ("s3_secret", &env_value("S3 secret", &secrets.s3_secret)?),
         ],
@@ -336,6 +423,57 @@ mod tests {
     }
 
     #[test]
+    fn endpoints_given_as_buckets_are_refused() {
+        for path in [
+            "s3://fsn1.your-objectstorage.com/hazine/",
+            "s3://s3.eu-central-1.amazonaws.com/hazine/",
+        ] {
+            let error = data_path(path).unwrap_err().to_string();
+            assert!(error.contains("names an endpoint"), "{error}");
+        }
+        assert!(data_path("s3://my.dotted.bucket/hazine/").is_ok());
+    }
+
+    #[test]
+    fn endpoints_are_hosts_or_aws() {
+        for (value, expected) in [
+            ("fsn1.your-objectstorage.com", "fsn1.your-objectstorage.com"),
+            (
+                "https://nbg1.your-objectstorage.com/",
+                "nbg1.your-objectstorage.com",
+            ),
+            ("minio.local:9000", "minio.local:9000"),
+            ("AWS", "aws"),
+        ] {
+            assert_eq!(endpoint(value).unwrap(), expected, "{value}");
+        }
+        for bad in ["", "http://minio.local", "a b", "host/path"] {
+            assert!(endpoint(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hetzner_endpoints_imply_their_region() {
+        for (endpoint, region) in [
+            (Some("fsn1.your-objectstorage.com"), Some("fsn1")),
+            (Some("hel1.your-objectstorage.com:443"), Some("hel1")),
+            (Some("minio.local:9000"), None),
+            (None, None),
+        ] {
+            assert_eq!(region_of(endpoint).as_deref(), region, "{endpoint:?}");
+        }
+    }
+
+    #[test]
+    fn regions_and_url_styles_are_checked() {
+        assert_eq!(region(" fsn1 ").unwrap(), "fsn1");
+        assert!(region("eu central").is_err());
+        assert_eq!(url_style("PATH").unwrap(), UrlStyle::Path);
+        assert_eq!(url_style("vhost").unwrap(), UrlStyle::Vhost);
+        assert!(url_style("virtual").is_err());
+    }
+
+    #[test]
     fn init_sql_holds_settings_but_no_secrets() {
         let init = init_sql(&storage(Some("fsn1.example.com")), &resources());
         assert!(!init.contains("{{"), "{init}");
@@ -374,7 +512,7 @@ mod tests {
     #[test]
     fn the_env_file_round_trips() {
         let addr = "127.0.0.1:1294".parse().unwrap();
-        let content = env_file(&secrets(), &catalog(), addr).unwrap();
+        let content = env_file(&secrets(), &catalog(), &storage(None), addr).unwrap();
         assert!(!content.contains("{{"), "{content}");
         let env = parse_env(&content);
         for (name, value) in [
@@ -387,6 +525,10 @@ mod tests {
             ("PGUSER", "hazine"),
             ("PGPASSWORD", "p@ss$word\""),
             ("PGSSLMODE", "verify-full"),
+            ("HAZINE_DATA_PATH", "s3://lake/hazine/"),
+            ("HAZINE_S3_ENDPOINT", "aws"),
+            ("HAZINE_S3_REGION", "eu-central"),
+            ("HAZINE_S3_URL_STYLE", "path"),
             ("HAZINE_S3_KEY_ID", "AKID"),
             ("HAZINE_S3_SECRET", "s3/secret+key"),
         ] {
@@ -404,7 +546,7 @@ mod tests {
             let mut secrets = secrets();
             secrets.pg_password = bad.into();
             assert!(matches!(
-                env_file(&secrets, &catalog(), addr),
+                env_file(&secrets, &catalog(), &storage(None), addr),
                 Err(Error::InvalidSetting { .. })
             ));
         }
