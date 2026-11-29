@@ -20,6 +20,7 @@
 //! [Quack]: https://github.com/duckdb/duckdb-quack-infra
 
 pub mod error;
+mod lake;
 pub mod openalex;
 pub mod setup;
 pub mod supervisor;
