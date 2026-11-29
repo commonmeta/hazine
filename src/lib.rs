@@ -19,10 +19,12 @@
 //!
 //! [Quack]: https://github.com/duckdb/duckdb-quack-infra
 
+mod cache;
 pub mod error;
 mod lake;
 pub mod openalex;
 pub mod orcid;
+mod parts;
 pub mod ror;
 mod s3;
 pub mod setup;

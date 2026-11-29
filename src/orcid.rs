@@ -22,19 +22,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use arrow_json::ReaderBuilder;
-use arrow_json::reader::Decoder;
 use arrow_schema::{DataType, Field, Fields, Schema};
 use commonmeta::{Entity, Person};
-use parquet::arrow::ArrowWriter;
-use parquet::basic::{Compression, ZstdLevel};
-use parquet::file::metadata::KeyValue;
-use parquet::file::properties::WriterProperties;
 use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::Error;
+use crate::cache;
 use crate::lake::{CSV, Limits, Runner, last_count, pairs};
+use crate::parts::{Layout, Part, Parts};
 use crate::s3::Bucket;
 use crate::setup;
 use crate::tempdir::TempDir;
@@ -146,22 +142,6 @@ fn latest_release() -> Result<(Version, String, u64), Error> {
     Ok((version, release.download_url, release.size_bytes))
 }
 
-/// Where commonmeta keeps ORCID archives: the cache of whoever runs hazine,
-/// and, under sudo, the invoking user's.
-fn cache_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![commonmeta::io_utils::cache_dir("orcid")];
-    if let Ok(user) = std::env::var("SUDO_USER")
-        && let Ok(passwd) = std::fs::read_to_string("/etc/passwd")
-        && let Some(home) = home_of(&passwd, &user)
-    {
-        let dir = Path::new(&home).join(".cache/commonmeta/orcid");
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
-    dirs
-}
-
 /// The newest summaries archive in `dirs`, by version. In-progress
 /// downloads (`.part`) don't count.
 fn newest_archive(dirs: &[PathBuf]) -> Option<(Version, PathBuf)> {
@@ -178,14 +158,6 @@ fn newest_archive(dirs: &[PathBuf]) -> Option<(Version, PathBuf)> {
                 .then(|| (version, entry.path()))
         })
         .max_by_key(|(version, _)| *version)
-}
-
-/// `user`'s home directory in `/etc/passwd` content.
-fn home_of(passwd: &str, user: &str) -> Option<String> {
-    passwd.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split(':').collect();
-        (fields.len() >= 7 && fields[0] == user).then(|| fields[5].to_string())
-    })
 }
 
 /// The archive to import: `file`; or the newest in a cache; or (with
@@ -210,7 +182,7 @@ fn find_source(file: Option<&Path>, download: bool) -> Result<Option<Source>, Er
             file.to_path_buf(),
         )?));
     }
-    if let Some((version, path)) = newest_archive(&cache_dirs()) {
+    if let Some((version, path)) = newest_archive(&cache::dirs("orcid")) {
         let found = source(version, path)?;
         // A copy of the listed release must be complete. (A truncated one
         // also fails the conversion, at its end.)
@@ -383,96 +355,8 @@ pub struct Counts {
     pub skipped: u64,
 }
 
-/// A finished Parquet part.
-pub struct Part {
-    pub index: usize,
-    pub path: PathBuf,
-    pub rows: u64,
-}
-
 fn convert_error(error: impl std::fmt::Display) -> Error {
     Error::Import(format!("converting the ORCID archive: {error}"))
-}
-
-/// The Parquet part being written.
-struct PartWriter {
-    index: usize,
-    path: PathBuf,
-    writer: ArrowWriter<std::fs::File>,
-    rows: u64,
-}
-
-/// Writes rows into parts of [`PART_RECORDS`] rows in `dir`, handing each
-/// finished part to `on_part`.
-struct Parts<'a, F> {
-    dir: &'a Path,
-    version: Version,
-    schema: Arc<Schema>,
-    decoder: Decoder,
-    current: Option<PartWriter>,
-    next: usize,
-    on_part: F,
-}
-
-impl<F: FnMut(Part) -> Result<(), Error>> Parts<'_, F> {
-    fn properties(&self) -> Result<WriterProperties, Error> {
-        Ok(WriterProperties::builder()
-            .set_compression(Compression::ZSTD(
-                ZstdLevel::try_new(3).map_err(convert_error)?,
-            ))
-            .set_max_row_group_row_count(Some(BATCH))
-            .set_key_value_metadata(Some(vec![
-                KeyValue::new("orcid_version".into(), self.version.to_string()),
-                KeyValue::new(
-                    "created_by_hazine".into(),
-                    env!("CARGO_PKG_VERSION").to_string(),
-                ),
-            ]))
-            .build())
-    }
-
-    fn write(&mut self, rows: &[Row<'_>]) -> Result<(), Error> {
-        self.decoder.serialize(rows).map_err(convert_error)?;
-        let Some(batch) = self.decoder.flush().map_err(convert_error)? else {
-            return Ok(());
-        };
-        if self.current.is_none() {
-            let index = self.next;
-            self.next += 1;
-            let path = self.dir.join(format!("part-{index:05}.parquet"));
-            let writer = ArrowWriter::try_new(
-                std::fs::File::create(&path)?,
-                self.schema.clone(),
-                Some(self.properties()?),
-            )
-            .map_err(convert_error)?;
-            self.current = Some(PartWriter {
-                index,
-                path,
-                writer,
-                rows: 0,
-            });
-        }
-        let part = self.current.as_mut().expect("a part is open");
-        part.writer.write(&batch).map_err(convert_error)?;
-        part.rows += batch.num_rows() as u64;
-        if part.rows >= PART_RECORDS {
-            self.finish_part()?;
-        }
-        Ok(())
-    }
-
-    fn finish_part(&mut self) -> Result<(), Error> {
-        if let Some(part) = self.current.take() {
-            part.writer.close().map_err(convert_error)?;
-            (self.on_part)(Part {
-                index: part.index,
-                path: part.path,
-                rows: part.rows,
-            })?;
-        }
-        Ok(())
-    }
 }
 
 /// Convert the summaries archive at `tar_gz` to Parquet parts in `dir`,
@@ -490,21 +374,17 @@ pub fn convert(
         .num_threads(threads.max(1))
         .build()
         .map_err(convert_error)?;
-    let schema = Arc::new(schema());
-    let decoder = ReaderBuilder::new(schema.clone())
-        .with_batch_size(BATCH)
-        .with_strict_mode(true)
-        .build_decoder()
-        .map_err(convert_error)?;
-    let mut parts = Parts {
+    let mut parts = Parts::new(
         dir,
-        version,
-        schema,
-        decoder,
-        current: None,
-        next: 0,
+        schema(),
+        Layout {
+            batch: BATCH,
+            part_rows: PART_RECORDS,
+            metadata: vec![("orcid_version".into(), version.to_string())],
+        },
+        "converting the ORCID archive",
         on_part,
-    };
+    )?;
 
     let file = std::fs::File::open(tar_gz)?;
     let gz = flate2::read::GzDecoder::new(BufReader::with_capacity(1 << 20, file));
@@ -570,7 +450,7 @@ pub fn convert(
     // Read to the end of the gzip stream, past tar's end marker, so that its
     // checksum and length are checked.
     std::io::copy(&mut archive.into_inner(), &mut std::io::sink()).map_err(convert_error)?;
-    parts.finish_part()?;
+    parts.finish()?;
     Ok(counts)
 }
 
@@ -976,14 +856,6 @@ mod tests {
         assert_eq!(version.to_string(), "2026_10");
         assert_eq!(path, b.path().join("ORCID_2026_10_summaries.tar.gz"));
         assert_eq!(newest_archive(&[b.path().join("missing")]), None);
-    }
-
-    #[test]
-    fn sudo_users_have_homes() {
-        let passwd =
-            "root:x:0:0:root:/root:/bin/bash\nmartin:x:1000:1000::/home/martin:/bin/bash\n";
-        assert_eq!(home_of(passwd, "martin").as_deref(), Some("/home/martin"));
-        assert_eq!(home_of(passwd, "nobody"), None);
     }
 
     const RECORD: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
