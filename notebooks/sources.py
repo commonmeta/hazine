@@ -1,0 +1,78 @@
+import marimo
+
+__generated_with = "0.26.0"
+app = marimo.App(width="medium")
+
+
+@app.cell
+def _():
+    import duckdb
+    import marimo as mo
+    import polars as pl
+
+    from lake import connect
+
+    con = connect()
+    return con, duckdb, mo, pl
+
+
+@app.cell
+def _(mo):
+    mo.md(
+        """
+        # The sources in the lake
+
+        Every source imported into hazine keeps one schema per version, and a
+        `releases` view over all of them. This lists what is there.
+        """
+    )
+    return
+
+
+@app.cell
+def _(con, duckdb, mo, pl):
+    # A source not imported yet has no releases view.
+    sources = [
+        "ror",
+        "orcid",
+        "openalex",
+        "comet",
+        "wikidata",
+        "geonames",
+        "pubmed",
+        "retractionwatch",
+    ]
+    rows = []
+    missing = []
+    # Versions named after a date sort as text; ROR's (v2.9, v2.16) don't.
+    order = {"ror": "release_date"}
+    for source in sources:
+        key = order.get(source, "version")
+        try:
+            ((versions, oldest, newest),) = con.sql(
+                f"SELECT count(*), arg_min(version, {key}), arg_max(version, {key}) "
+                f"FROM {source}.releases"
+            ).fetchall()
+        except duckdb.Error:
+            missing.append(source)
+        else:
+            rows.append(
+                {
+                    "source": source,
+                    "versions": versions,
+                    "oldest": str(oldest),
+                    "newest": str(newest),
+                }
+            )
+    imported = pl.DataFrame(rows)
+    mo.vstack(
+        [
+            imported,
+            mo.md(f"Not imported yet: {', '.join(missing) or 'none'}."),
+        ]
+    )
+    return
+
+
+if __name__ == "__main__":
+    app.run()

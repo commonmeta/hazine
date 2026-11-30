@@ -26,6 +26,7 @@ pub mod error;
 mod geolite2;
 pub mod geonames;
 mod lake;
+pub mod notebook;
 pub mod openalex;
 pub mod orcid;
 mod parts;

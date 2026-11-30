@@ -120,6 +120,27 @@ needs `sudo` without a password there; otherwise set `HAZINE_TOKEN`. Options:
 use another if a DuckDB UI is already open), `--database` (a local file to
 open alongside), `--no-open` (print the UI's URL instead of opening it).
 
+### In marimo notebooks
+
+The [`notebooks/`](notebooks/) folder of this repository holds
+[marimo](https://marimo.io) notebooks that query the lake with DuckDB,
+[Polars](https://pola.rs) and [Altair](https://altair-viz.github.io). On your
+own machine, with [uv](https://docs.astral.sh/uv/) and `cargo install hazine`,
+from the root of a clone:
+
+```sh
+hazine notebook hermione.front-matter.de             # pick a notebook in marimo
+hazine notebook hermione.front-matter.de ror_types   # open one
+```
+
+This opens the SSH tunnel like `hazine ui` and runs `marimo edit` in the
+notebooks' own uv project, with the connection in its environment: the
+token reaches the notebooks only that way, never a file. Quit marimo
+(Ctrl-C) to close the tunnel. Options: `--dir` (another notebooks folder),
+`--name`, `--local-port` (tunnel, default 1294), `--port` (marimo, default
+2718), `--no-open`. See [notebooks/README.md](notebooks/README.md) for
+writing notebooks.
+
 ## OpenAlex
 
 hazine can import the [OpenAlex](https://openalex.org) snapshot (CC0), which

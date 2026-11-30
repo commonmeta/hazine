@@ -1,0 +1,5 @@
+# uv's environment, Python's and marimo's caches
+.venv/
+__pycache__/
+__marimo__/
+.ruff_cache/

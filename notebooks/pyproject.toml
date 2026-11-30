@@ -1,0 +1,26 @@
+[project]
+name = "hazine-notebooks"
+version = "0.1.0"
+description = "marimo notebooks for the data in a hazine lake"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "altair>=5.5",
+    # The same DuckDB as the server: the Quack protocol must match.
+    "duckdb==2.0.1",
+    "marimo>=0.17",
+    "polars>=1.30",
+    "pyarrow>=20",
+]
+
+[tool.uv]
+# Notebooks, not a package to build.
+package = false
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+# marimo's conventions: a cell shows its last expression, and ends with a
+# return (of the names it defines).
+ignore = ["B018", "PLR1711"]

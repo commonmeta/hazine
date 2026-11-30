@@ -55,6 +55,15 @@ enum Command {
     /// The token is read from the server's /etc/hazine/hazine.env with
     /// `sudo -n`, unless HAZINE_TOKEN is set.
     Ui(UiArgs),
+    /// Open the marimo notebooks (notebooks/ in a clone of the hazine
+    /// repository) connected to a hazine server, through an SSH tunnel.
+    /// Quit marimo (Ctrl-C) to close the tunnel.
+    ///
+    /// Needs uv, which runs marimo, DuckDB, Polars and Altair from the
+    /// notebooks' own project. The token is read from the server's
+    /// /etc/hazine/hazine.env with `sudo -n`, unless HAZINE_TOKEN is set; it
+    /// reaches the notebooks only through their environment.
+    Notebook(NotebookArgs),
     /// Import the OpenAlex snapshot into the lake, and query it (on the
     /// server, as root).
     #[command(subcommand)]
@@ -627,6 +636,68 @@ struct UiArgs {
     ssh: PathBuf,
 }
 
+#[derive(Args)]
+struct NotebookArgs {
+    /// The server, as for ssh: host, user@host or an ssh_config alias.
+    host: String,
+
+    /// One notebook to open, e.g. ror_types [default: the folder, to pick
+    /// one in marimo].
+    notebook: Option<PathBuf>,
+
+    /// The notebooks folder: a uv project with lake.py.
+    #[arg(long, default_value = "notebooks")]
+    dir: PathBuf,
+
+    /// The server's name in DuckDB [default: the first part of the host name,
+    /// e.g. hermione].
+    #[arg(long)]
+    name: Option<String>,
+
+    /// The local end of the tunnel.
+    #[arg(long, default_value_t = 1294)]
+    local_port: u16,
+
+    /// Where marimo listens.
+    #[arg(long, default_value_t = 2718)]
+    port: u16,
+
+    /// The Quack token [default: read from the server].
+    #[arg(long, env = "HAZINE_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+
+    /// Start marimo but don't open the browser; marimo prints the URL.
+    #[arg(long)]
+    no_open: bool,
+
+    /// uv, which runs marimo in the notebooks' environment.
+    #[arg(long, env = "HAZINE_UV", default_value = "uv")]
+    uv: PathBuf,
+
+    /// The ssh client.
+    #[arg(long, default_value = "ssh", hide = true)]
+    ssh: PathBuf,
+}
+
+impl From<NotebookArgs> for hazine::notebook::Options {
+    fn from(args: NotebookArgs) -> Self {
+        hazine::notebook::Options {
+            name: args
+                .name
+                .unwrap_or_else(|| hazine::ui::default_name(&args.host)),
+            host: args.host,
+            notebook: args.notebook,
+            dir: args.dir,
+            local_port: args.local_port,
+            port: args.port,
+            token: args.token,
+            open: !args.no_open,
+            uv: args.uv,
+            ssh: args.ssh,
+        }
+    }
+}
+
 impl From<UiArgs> for hazine::ui::Options {
     fn from(args: UiArgs) -> Self {
         hazine::ui::Options {
@@ -1000,6 +1071,13 @@ async fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 tracing::error!(%error, "setup failed");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Notebook(args) => match hazine::notebook::run(args.into()).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!(%error, "hazine notebook failed");
                 ExitCode::FAILURE
             }
         },
