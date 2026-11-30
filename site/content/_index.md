@@ -11,6 +11,11 @@ cascade:
       kind: page
     type: docs
     breadcrumbs: false
+  # The sources notebook first in the sidebar, the others by title. (Here,
+  # since the export rewrites the notebooks' pages.)
+  - target:
+      path: /sources
+    weight: 1
 ---
 
 Analyses of Open Research Information: ROR, ORCID, OpenAlex, Retraction
