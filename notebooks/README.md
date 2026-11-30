@@ -58,27 +58,43 @@ editing. Like `hazine notebook` itself, it runs only on your machine.
 
 ## Publishing
 
-The notebooks are published as static pages: each is run once against the
-lake and saved as HTML with its outputs. Tables and Altair charts work in the
-page (tooltips, zoom, Altair selections), marimo's sliders and dropdowns keep
-the state they were exported in, and nothing on the page needs the lake or
-the token. From the root of the repository:
+The notebooks are published at <https://notebooks.commonmeta.org>, a Hugo
+site with the Hextra theme (set up like docs.commonmeta.org) in the
+repository's [`site/`](../site/) folder. Each notebook there is a static
+snapshot: run once against the lake and saved as HTML with its outputs.
+Altair charts stay interactive (tooltips, zoom, legends, Altair
+selections), marimo's sliders and dropdowns keep the state they were
+exported in, and nothing on the page needs the lake or the token. From the
+root of the repository:
 
 ```sh
-hazine notebook hermione.front-matter.de --export                # all, to notebooks/site/
-hazine notebook hermione.front-matter.de ror_types --export      # one
-hazine notebook hermione.front-matter.de --export --no-code      # without the code
-git add notebooks/site && git commit -m "docs: update the notebook pages"
+hazine notebook hermione.front-matter.de --export            # all, into site/
+hazine notebook hermione.front-matter.de ror_types --export  # one
+hazine notebook hermione.front-matter.de --serve             # export, edit, and preview the site
+hazine notebook hermione.front-matter.de --export --no-code  # without the code
+git add site && git commit -m "docs: update the notebooks"
 git push
 ```
 
-`--export` writes `<notebook>.html` and an `index.html` listing the pages
-(titled by each notebook's first heading). A notebook whose cells fail keeps
-its old page, and the export fails naming it, so a broken run never replaces
-a good page. Pushing changes to `notebooks/site/` on `main` runs the
-`notebooks` workflow (`.github/workflows/notebooks.yml`), which deploys the
-folder to GitHub Pages at <https://notebooks.commonmeta.org>; it only
-deploys, since rendering needs the tunnel.
+`--export` writes each notebook's page to `site/static/notebooks/` and a
+page for it to `site/content/notebooks/` (titled and described by the
+notebook's first heading and the paragraph after it), which embeds the
+notebook in the site. A notebook whose cells fail keeps its old pages, and
+the export fails naming it, so a broken run never replaces a good page.
+`--serve` exports too, then runs `hugo server` on the site
+(<http://localhost:1313/>) and `marimo edit` (<http://localhost:2718>) on
+the notebooks, through one tunnel, until Ctrl-C. Each notebook you save is
+exported again (a few seconds, the time to run it against the lake), and
+the browser reloads its page; a notebook whose cells fail keeps its page
+until saved again without errors. `--no-edit` serves the site without
+marimo. Preview the site without the lake any time with
+`cd site && hugo server`.
+
+Pushing changes to `site/` on `main` runs the `notebooks` workflow
+(`.github/workflows/notebooks.yml`), which builds the site with Hugo and
+deploys it to GitHub Pages; rendering the notebooks stays local, since it
+needs the tunnel. The rest of the site (the home page, About) is Markdown in
+`site/content/`.
 
 Set up once, in the repository's settings under Pages: the source "GitHub
 Actions", and the custom domain `notebooks.commonmeta.org`, whose DNS has a

@@ -141,11 +141,15 @@ token reaches the notebooks only that way, never a file. Quit marimo
 folder), `--name`, `--local-port` (tunnel, default 1294), `--port` (marimo,
 default 2718), `--no-open`.
 
-`--export` runs the notebooks once and writes them as static HTML pages, with
-an index, to `notebooks/site/` (or the folder given); `--no-code` leaves the
-code out. Committed and pushed, they're deployed by the `notebooks` workflow
-to GitHub Pages, at <https://notebooks.commonmeta.org>. See [notebooks/README.md](notebooks/README.md) for
-writing and publishing notebooks.
+`--export` runs the notebooks once and writes them as static pages into the
+notebooks site, [`site/`](site/) (Hugo with the Hextra theme); `--serve`
+exports, then previews the site with `hugo server` while you edit the
+notebooks in marimo, exporting each again when it's saved (`--no-edit`:
+preview only), and `--no-code` leaves the code out.
+Committed and pushed, the site is built and deployed by the `notebooks`
+workflow to <https://notebooks.commonmeta.org>. See
+[notebooks/README.md](notebooks/README.md) for writing and publishing
+notebooks.
 
 ## OpenAlex
 

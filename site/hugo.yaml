@@ -1,0 +1,78 @@
+# The hazine notebooks site, https://notebooks.commonmeta.org: the marimo
+# notebooks of this repository, exported with `hazine notebook <host>
+# --export`. Set up like docs.commonmeta.org (Hugo with the Hextra theme).
+baseURL: https://notebooks.commonmeta.org/
+title: Commonmeta Notebooks
+languageCode: en-us
+enableGitInfo: true
+enableRobotsTXT: true
+disableKinds: [taxonomy, term]
+
+module:
+  imports:
+    - path: github.com/imfing/hextra
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+  highlight:
+    noClasses: false
+
+outputs:
+  home: [html, rss, llms]
+
+menu:
+  main:
+    - name: Notebooks
+      pageRef: /notebooks
+      weight: 1
+    - name: About
+      pageRef: /about
+      weight: 2
+    - name: Docs
+      weight: 3
+      url: https://docs.commonmeta.org
+    - name: Search
+      weight: 4
+      params:
+        type: search
+    - name: GitHub
+      weight: 5
+      url: https://github.com/commonmeta/hazine
+      params:
+        icon: github
+    - name: Mastodon
+      weight: 6
+      url: https://hachyderm.io/@mfenner
+      params:
+        icon: mastodon
+
+params:
+  navbar:
+    displayTitle: true
+    displayLogo: true
+    logo:
+      path: images/icon.png
+      dark: images/icon.png
+      height: 24
+      width: 24
+  page:
+    width: normal
+  theme:
+    default: system
+    displayToggle: true
+  footer:
+    displayCopyright: true
+    displayPoweredBy: false
+  displayUpdatedDate: true
+  editURL:
+    enable: true
+    base: https://github.com/commonmeta/hazine/edit/main/site/content
+  highlight:
+    copy:
+      enable: true
+      display: hover
+  search:
+    enable: true
+    type: flexsearch

@@ -1,0 +1,41 @@
+{{- /*
+  Embed a notebook exported by `hazine notebook <host> --export`: its static
+  HTML page, from static/notebooks/<name>.html, sized to its content.
+  Usage: {{< notebook name="retractions" >}}
+*/ -}}
+{{- $name := .Get "name" -}}
+{{- $src := printf "notebooks/%s.html" $name | relURL -}}
+<p class="hx:mt-4 hx:text-sm">
+  Exported {{ .Page.Params.exported }} from
+  <a href="https://github.com/commonmeta/hazine/blob/main/notebooks/{{ $name }}.py">notebooks/{{ $name }}.py</a>
+  · <a href="{{ $src }}">open on its own page</a>
+</p>
+<iframe class="hazine-notebook" src="{{ $src }}" title="{{ .Page.Title }}" loading="lazy"
+  style="width: 100%; min-height: 80vh; border: 0; margin-top: 1rem"></iframe>
+<script>
+  // The notebook is on this site, so its page can be reached into. marimo
+  // scrolls inside #App rather than the page: size the frame to #App's
+  // content, again as marimo renders, and hide marimo's banner offering to
+  // run the notebook, which can't run without the lake. (With several
+  // notebooks on a page, each frame is set up once.)
+  document.querySelectorAll("iframe.hazine-notebook:not([data-sized])").forEach((frame) => {
+    frame.dataset.sized = "";
+    frame.addEventListener("load", () => {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      const style = doc.createElement("style");
+      style.textContent = '[data-testid="static-notebook-banner"] { display: none; }';
+      doc.head.appendChild(style);
+      const fit = () => {
+        const app = doc.getElementById("App");
+        const height = app ? app.scrollHeight : doc.documentElement.scrollHeight;
+        if (Math.abs(frame.offsetHeight - height) > 2) {
+          frame.style.height = height + "px";
+        }
+      };
+      new MutationObserver(fit).observe(doc.body, { childList: true, subtree: true });
+      new ResizeObserver(fit).observe(frame);
+      fit();
+    });
+  });
+</script>

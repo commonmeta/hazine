@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
 use hazine::setup::{self, Catalog, SslMode, Storage, UrlStyle};
@@ -58,7 +58,7 @@ enum Command {
     /// Open the marimo notebooks (notebooks/ in a clone of the hazine
     /// repository) connected to a hazine server, through an SSH tunnel.
     /// Quit marimo (Ctrl-C) to close the tunnel. With --export, write them
-    /// as static HTML pages to publish instead.
+    /// as static pages into the notebooks site (site/) instead.
     ///
     /// Needs uv, which runs marimo, DuckDB, Polars and Altair from the
     /// notebooks' own project. The token is read from the server's
@@ -638,6 +638,7 @@ struct UiArgs {
 }
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("publish").args(["export", "serve"]).multiple(true)))]
 struct NotebookArgs {
     /// The server, as for ssh: host, user@host or an ssh_config alias.
     host: String,
@@ -667,30 +668,48 @@ struct NotebookArgs {
     #[arg(long, env = "HAZINE_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
-    /// Start marimo but don't open the browser; marimo prints the URL.
+    /// Don't open the browser; marimo (or hugo, with --serve) prints the URL.
     #[arg(long)]
     no_open: bool,
 
     /// Run the notebooks as apps (marimo run): their outputs and controls,
     /// live against the lake, without the code and without editing.
-    #[arg(long, conflicts_with = "export")]
+    #[arg(long, conflicts_with_all = ["export", "serve"])]
     app: bool,
 
     /// Rather than open the notebooks, run each once and write it as a
-    /// static HTML page, with an index.html, to publish (the GitHub Pages
-    /// workflow deploys notebooks/site). A notebook whose cells fail keeps
-    /// its old page.
+    /// static HTML page into the notebooks site, a Hugo site
+    /// (static/notebooks/), with a page there that embeds it
+    /// (content/notebooks/); pushing it publishes them at
+    /// notebooks.commonmeta.org. A notebook whose cells fail keeps its old
+    /// pages [default: site, in the hazine repository].
     #[arg(
         long,
-        value_name = "DIR",
+        value_name = "SITE",
         num_args = 0..=1,
-        default_missing_value = "notebooks/site",
-        conflicts_with = "no_open"
+        default_missing_value = "site"
     )]
     export: Option<PathBuf>,
 
-    /// With --export: leave the notebooks' code out of the pages.
-    #[arg(long, requires = "export")]
+    /// Export the notebooks (into site, or the --export folder), then serve
+    /// the site locally with `hugo server` (http://localhost:1313/) and edit
+    /// them in marimo (http://localhost:2718), opening the browser unless
+    /// --no-open, until Ctrl-C. A notebook saved is exported again, and its
+    /// page reloads. Not after a failed export.
+    #[arg(long)]
+    serve: bool,
+
+    /// With --serve: don't also edit the notebooks in marimo
+    /// (http://localhost:2718, or --port) meanwhile; only preview the site.
+    #[arg(long, requires = "serve")]
+    no_edit: bool,
+
+    /// Hugo, which serves the site with --serve.
+    #[arg(long, env = "HAZINE_HUGO", default_value = "hugo")]
+    hugo: PathBuf,
+
+    /// With --export or --serve: leave the notebooks' code out of the pages.
+    #[arg(long, requires = "publish")]
     no_code: bool,
 
     /// uv, which runs marimo in the notebooks' environment.
@@ -716,8 +735,14 @@ impl From<NotebookArgs> for hazine::notebook::Options {
             token: args.token,
             open: !args.no_open,
             app: args.app,
-            export: args.export,
+            // --serve exports too: into the default site without --export.
+            export: args
+                .export
+                .or_else(|| args.serve.then(|| PathBuf::from("site"))),
             include_code: !args.no_code,
+            serve: args.serve,
+            edit: !args.no_edit,
+            hugo: args.hugo,
             uv: args.uv,
             ssh: args.ssh,
         }
@@ -1490,5 +1515,53 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notebook(args: &[&str]) -> Result<hazine::notebook::Options, clap::Error> {
+        let cli = Cli::try_parse_from(["hazine", "notebook", "hermione"].iter().chain(args))?;
+        match cli.command {
+            Command::Notebook(args) => Ok(args.into()),
+            _ => unreachable!("a notebook command"),
+        }
+    }
+
+    #[test]
+    fn serve_exports_into_the_site() {
+        let options = notebook(&["--serve"]).unwrap();
+        assert_eq!(
+            options.export.as_deref(),
+            Some(std::path::Path::new("site"))
+        );
+        assert!(options.serve);
+        let options = notebook(&["--serve", "--export", "/tmp/s"]).unwrap();
+        assert_eq!(
+            options.export.as_deref(),
+            Some(std::path::Path::new("/tmp/s"))
+        );
+        let options = notebook(&["--export"]).unwrap();
+        assert_eq!(
+            options.export.as_deref(),
+            Some(std::path::Path::new("site"))
+        );
+        assert!(!options.serve);
+        assert!(notebook(&[]).unwrap().export.is_none());
+        assert!(notebook(&["--serve", "--no-code"]).is_ok());
+        assert!(notebook(&["--serve"]).unwrap().edit);
+        assert!(!notebook(&["--serve", "--no-edit"]).unwrap().edit);
+        assert!(
+            notebook(&["--export", "--no-edit"]).is_err(),
+            "--no-edit needs --serve"
+        );
+        assert!(
+            notebook(&["--no-code"]).is_err(),
+            "--no-code needs an export"
+        );
+        assert!(notebook(&["--app", "--serve"]).is_err());
+        assert!(notebook(&["--app", "--export"]).is_err());
     }
 }

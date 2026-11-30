@@ -1,0 +1,12 @@
+---
+# Written by `hazine notebook --export`: edit notebooks/sources.py in the
+# hazine repository, and export it again.
+title: "The sources in the lake"
+description: "Every source imported into hazine keeps one schema per version, and a `releases` view over all of them. This lists what is there."
+width: full
+toc: false
+params:
+  exported: "2026-11-30 11:50 UTC"
+---
+
+{{< notebook name="sources" >}}

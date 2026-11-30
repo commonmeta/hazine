@@ -1,0 +1,23 @@
+{{- /*
+  The published notebooks, as Hextra cards: title, description, and when
+  each was exported.
+  Usage: {{< notebooks >}} or {{< notebooks cols="3" >}}
+*/ -}}
+{{- $cols := .Get "cols" | default 2 -}}
+{{- with site.GetPage "/notebooks" }}
+  {{- $cards := "" -}}
+  {{- range .RegularPages.ByTitle }}
+    {{- $cards = print $cards (partial "shortcodes/card" (dict
+      "page"     .
+      "link"     .RelPermalink
+      "title"    .Title
+      "subtitle" .Description
+      "tag"      (printf "exported %s" .Params.exported)
+    )) -}}
+  {{- end }}
+  {{- if $cards }}
+    {{- partial "shortcodes/cards" (dict "cols" $cols "content" ($cards | safeHTML)) -}}
+  {{- else }}
+<p><em>No notebook is published yet.</em></p>
+  {{- end }}
+{{- end }}

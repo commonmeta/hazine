@@ -3,19 +3,22 @@
 //!
 //! It opens the SSH tunnel to the server's Quack address, like `hazine ui`,
 //! and starts `marimo edit` (or, with `--app`, `marimo run`) in the
-//! notebooks folder (`notebooks/` of the hazine repository, a uv project)
-//! with `uv run`. The connection reaches
+//! notebooks folder (`notebooks/` of the
+//! hazine repository, a uv project) with `uv run`. The connection reaches
 //! the notebooks through the environment: `HAZINE_QUACK_URI` (the tunnel),
 //! `HAZINE_NAME` (the server's name in DuckDB) and `HAZINE_TOKEN`. Their
 //! `lake.connect()` attaches the server with it; the token appears in no
 //! file.
 //!
 //! With `--export`, it runs each notebook once instead and writes it as a
-//! static HTML page (`marimo export html`), with an index page: the outputs
-//! (tables, Altair charts, which stay interactive) without the lake behind
-//! them, to publish (the GitHub Pages workflow deploys `notebooks/site/`).
+//! static HTML page (`marimo export html`) into the notebooks site (`site/`,
+//! Hugo with the Hextra theme, published at notebooks.commonmeta.org), with
+//! a page there that embeds it: the outputs (tables, Altair charts, which
+//! stay interactive) without the lake behind them.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use tokio::process::Command;
 
@@ -26,6 +29,11 @@ use crate::ui::{TOKEN_ENV, check_name, open_tunnel, port_free, remote};
 /// The variables the notebooks connect with, besides [`TOKEN_ENV`].
 pub const URI_ENV: &str = "HAZINE_QUACK_URI";
 pub const NAME_ENV: &str = "HAZINE_NAME";
+
+/// Where the export puts a notebook in the Hugo site: its HTML page, and the
+/// site's page that embeds it.
+const SITE_HTML: &str = "static/notebooks";
+const SITE_PAGES: &str = "content/notebooks";
 
 /// The files that make a folder hazine's notebooks.
 const PROJECT: &str = "pyproject.toml";
@@ -53,11 +61,19 @@ pub struct Options {
     /// Run the notebooks as apps (`marimo run`: outputs and controls, no
     /// code, no editing) rather than edit them.
     pub app: bool,
-    /// Export the notebooks as static HTML pages to this folder, rather than
-    /// open them.
+    /// Export the notebooks as static HTML pages into this Hugo site (the
+    /// repository's `site/`), rather than open them.
     pub export: Option<PathBuf>,
     /// With `export`: include the notebooks' code in the pages.
     pub include_code: bool,
+    /// With `export`: then serve the site locally with `hugo server`, until
+    /// Ctrl-C; the browser opens with `open`.
+    pub serve: bool,
+    /// With `serve`: also edit the notebooks in marimo (on `port`), through
+    /// the same tunnel.
+    pub edit: bool,
+    /// Hugo, which serves the site.
+    pub hugo: PathBuf,
     /// uv, which runs marimo in the folder's environment.
     pub uv: PathBuf,
     /// The ssh client.
@@ -141,7 +157,8 @@ pub async fn run(options: Options) -> Result<(), Error> {
     } else {
         vec![target.clone()]
     };
-    if options.export.is_none() {
+    // marimo's port: to edit, also while serving.
+    if options.export.is_none() || (options.serve && options.edit) {
         port_free(options.port).map_err(|_| {
             Error::Tunnel(format!(
                 "port {} is in use, perhaps by another marimo; pick another with --port",
@@ -173,7 +190,24 @@ pub async fn run(options: Options) -> Result<(), Error> {
     ];
 
     if let Some(out) = &options.export {
-        let result = export(&options, &dir, &notebooks, out, &env).await;
+        let mut result = export(&options, &dir, &notebooks, out, &env).await;
+        // A preview shows what would be published: not after a failure.
+        if options.serve && result.is_ok() {
+            // Watch the folder, picking up new notebooks, or the one given.
+            let watched = target.is_dir().then_some(dir.as_path());
+            let edit = options.edit.then_some(target.as_path());
+            result = serve(
+                &options,
+                out,
+                &dir,
+                &notebooks,
+                watched,
+                edit,
+                &env,
+                &mut tunnel,
+            )
+            .await;
+        }
         let _ = tunnel.kill().await; // Gone already if ssh failed.
         tracing::info!("tunnel closed");
         return result;
@@ -242,19 +276,25 @@ fn notebooks_in(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(found)
 }
 
-/// A notebook's title: its first Markdown heading, else its file name.
-fn title(path: &Path) -> String {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|source| {
-            source
-                .lines()
-                .map(str::trim)
-                .find_map(|line| line.strip_prefix("# "))
-                .map(|title| title.trim().to_string())
-        })
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| stem(path))
+/// A notebook's title and description: its first Markdown heading, and the
+/// paragraph after it; else its file name, and none.
+fn heading(path: &Path) -> (String, String) {
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    let mut lines = source.lines().map(str::trim);
+    let title = lines
+        .by_ref()
+        .find_map(|line| line.strip_prefix("# "))
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty());
+    let Some(title) = title else {
+        return (stem(path), String::new());
+    };
+    let description = lines
+        .skip_while(|line| line.is_empty())
+        .take_while(|line| !line.is_empty() && !line.starts_with(['#', '"']))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (title, description)
 }
 
 fn stem(path: &Path) -> String {
@@ -264,38 +304,182 @@ fn stem(path: &Path) -> String {
         .to_string()
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+/// `text` as a quoted YAML string.
+fn yaml(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The index page of the exported notebooks: title, page, when exported.
-fn index_html(pages: &[(String, String, String)]) -> String {
-    let items: String = pages
-        .iter()
-        .map(|(title, file, when)| {
-            format!(
-                "    <li><a href=\"{}\">{}</a> <small>exported {}</small></li>\n",
-                escape(file),
-                escape(title),
-                escape(when)
-            )
-        })
-        .collect();
+/// The Hugo page that embeds an exported notebook (the site's `notebook`
+/// shortcode).
+fn site_page(name: &str, title: &str, description: &str, exported: &str) -> String {
     format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  \
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  \
-         <title>hazine notebooks</title>\n  <style>\n    \
-         body {{ font-family: system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; \
-         padding: 0 1rem; line-height: 1.5; }}\n    \
-         small {{ color: #666; margin-left: .5rem; }}\n  </style>\n</head>\n<body>\n  \
-         <h1>hazine notebooks</h1>\n  <p>Static snapshots of the \
-         <a href=\"https://github.com/commonmeta/hazine/tree/main/notebooks\">marimo \
-         notebooks</a>, run against the hazine lake.</p>\n  <ul>\n{items}  </ul>\n\
-         </body>\n</html>\n"
+        "---\n\
+         # Written by `hazine notebook --export`: edit notebooks/{name}.py in the\n\
+         # hazine repository, and export it again.\n\
+         title: {}\n\
+         description: {}\n\
+         width: full\n\
+         toc: false\n\
+         params:\n  \
+           exported: {}\n\
+         ---\n\n\
+         {{{{< notebook name=\"{name}\" >}}}}\n",
+        yaml(title),
+        yaml(description),
+        yaml(exported),
     )
+}
+
+/// The arguments of `hugo` that serve the site, opening the browser with
+/// `open`.
+fn hugo_args(open: bool) -> Vec<String> {
+    let mut args = vec!["server".to_string()];
+    if open {
+        args.push("--openBrowser".into());
+    }
+    args
+}
+
+/// When each notebook was last saved.
+type Saved = HashMap<PathBuf, SystemTime>;
+
+fn saved(notebooks: &[PathBuf]) -> Saved {
+    notebooks
+        .iter()
+        .filter_map(|path| Some((path.clone(), std::fs::metadata(path).ok()?.modified().ok()?)))
+        .collect()
+}
+
+/// The notebooks saved (or added) since `before`, which is brought up to
+/// date. Those in `folder` when given, else those `before` knew.
+fn changed(before: &mut Saved, folder: Option<&Path>) -> Vec<PathBuf> {
+    let notebooks = match folder.map(notebooks_in) {
+        Some(Ok(found)) => found,
+        _ => before.keys().cloned().collect(),
+    };
+    let now = saved(&notebooks);
+    let mut changed: Vec<PathBuf> = now
+        .iter()
+        .filter(|(path, time)| before.get(*path) != Some(*time))
+        .map(|(path, _)| path.clone())
+        .collect();
+    changed.sort();
+    *before = now;
+    changed
+}
+
+/// How often `--serve` looks for saved notebooks.
+const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Serve the exported site with `hugo server` until it is stopped (Ctrl-C),
+/// and meanwhile export again each notebook that is saved (those in
+/// `folder`, if given, else `notebooks`), through the open `tunnel`: Hugo
+/// then reloads its page in the browser. A notebook whose cells fail keeps
+/// its page, with a warning. With `edit`, `marimo edit` runs on it
+/// meanwhile, through the same tunnel; when it stops, the site is still
+/// served.
+#[allow(clippy::too_many_arguments)]
+async fn serve(
+    options: &Options,
+    site: &Path,
+    dir: &Path,
+    notebooks: &[PathBuf],
+    folder: Option<&Path>,
+    edit: Option<&Path>,
+    env: &[(&str, &str); 3],
+    tunnel: &mut tokio::process::Child,
+) -> Result<(), Error> {
+    tracing::info!(
+        site = %site.display(),
+        "serving the site with hugo, exporting notebooks again when saved; Ctrl-C stops it"
+    );
+    let mut hugo = Command::new(&options.hugo)
+        .args(hugo_args(options.open))
+        .current_dir(site)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|source| Error::Spawn {
+            program: options.hugo.clone(),
+            source,
+        })?;
+    let mut marimo = match edit {
+        Some(target) => {
+            tracing::info!(port = options.port, "editing in marimo meanwhile");
+            Some(
+                Command::new(&options.uv)
+                    .args(marimo_args(dir, target, options.port, options.open, false))
+                    .current_dir(dir)
+                    .envs(env.iter().copied())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|source| Error::Spawn {
+                        program: options.uv.clone(),
+                        source,
+                    })?,
+            )
+        }
+        None => None,
+    };
+    // Ctrl-C is for hugo, which stops (and marimo with it); hazine then
+    // returns.
+    let ignore_ctrl_c = tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
+    let mut before = saved(notebooks);
+    let mut ticks = tokio::time::interval(WATCH_INTERVAL);
+    let status = loop {
+        tokio::select! {
+            status = hugo.wait() => break status,
+            status = async {
+                match marimo.as_mut() {
+                    Some(marimo) => marimo.wait().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                tracing::info!(
+                    status = %status.map_or_else(|e| e.to_string(), |s| s.to_string()),
+                    "marimo stopped; the site is still served"
+                );
+                marimo = None;
+            }
+            status = tunnel.wait() => {
+                ignore_ctrl_c.abort();
+                let _ = hugo.kill().await; // The preview can't be updated anymore.
+                if let Some(marimo) = marimo.as_mut() {
+                    let _ = marimo.kill().await; // Nor can marimo reach the lake.
+                }
+                return Err(Error::Tunnel(format!(
+                    "ssh exited ({}); the connection to {} is gone",
+                    status.map_or_else(|e| e.to_string(), |s| s.to_string()),
+                    options.host
+                )));
+            }
+            _ = ticks.tick() => {
+                for notebook in changed(&mut before, folder) {
+                    tracing::info!(notebook = %stem(&notebook), "saved; exporting it again");
+                    if let Err(error) = export(options, dir, &[notebook], site, env).await {
+                        tracing::warn!(%error, "its page is unchanged; save again once fixed");
+                    }
+                }
+            }
+        }
+    };
+    ignore_ctrl_c.abort();
+    if let Some(marimo) = marimo.as_mut() {
+        let _ = marimo.kill().await; // Already gone after Ctrl-C.
+        tracing::info!("marimo stopped");
+    }
+    let status = status?;
+    // Stopped with Ctrl-C (SIGINT), hugo may exit with a signal's status.
+    let interrupted = std::os::unix::process::ExitStatusExt::signal(&status) == Some(2);
+    if status.success() || interrupted {
+        tracing::info!("hugo stopped");
+        Ok(())
+    } else {
+        Err(Error::Command {
+            program: options.hugo.display().to_string(),
+            status: status.to_string(),
+            detail: "hugo server failed; see its output above".into(),
+        })
+    }
 }
 
 /// The arguments of `uv` that export `notebook` to `output`.
@@ -325,12 +509,33 @@ async fn export(
     options: &Options,
     dir: &Path,
     notebooks: &[PathBuf],
-    out: &Path,
+    site: &Path,
     env: &[(&str, &str); 3],
 ) -> Result<(), Error> {
-    std::fs::create_dir_all(out)?;
-    // marimo writes the page even when cells fail: only a clean one is
-    // moved into the site.
+    let is_hugo = [
+        "hugo.yaml",
+        "hugo.toml",
+        "hugo.json",
+        "config.yaml",
+        "config.toml",
+    ]
+    .iter()
+    .any(|config| site.join(config).is_file());
+    if !is_hugo || !site.join("content").is_dir() {
+        return Err(Error::InvalidSetting {
+            name: "--export",
+            reason: format!(
+                "{} is not a Hugo site: give the notebooks site, site/ in the \
+                 hazine repository",
+                site.display()
+            ),
+        });
+    }
+    let (html_dir, page_dir) = (site.join(SITE_HTML), site.join(SITE_PAGES));
+    std::fs::create_dir_all(&html_dir)?;
+    std::fs::create_dir_all(&page_dir)?;
+    // marimo writes the page even when cells fail: only a clean one goes
+    // into the site.
     let scratch = TempDir::new()?;
     let mut failed = Vec::new();
     for notebook in notebooks {
@@ -349,24 +554,28 @@ async fn export(
                 source,
             })?;
         if status.success() && page.is_file() {
-            std::fs::copy(&page, out.join(format!("{name}.html")))?;
-            tracing::info!(notebook = %name, to = %out.join(format!("{name}.html")).display(), "exported");
+            let html = html_dir.join(format!("{name}.html"));
+            std::fs::copy(&page, &html)?;
+            let (title, description) = heading(notebook);
+            let exported = crate::day::minute(std::time::SystemTime::now());
+            let markdown = page_dir.join(format!("{name}.md"));
+            std::fs::write(&markdown, site_page(&name, &title, &description, &exported))?;
+            tracing::info!(
+                notebook = %name,
+                html = %html.display(),
+                page = %markdown.display(),
+                "exported"
+            );
         } else {
-            tracing::error!(notebook = %name, %status, "cells failed; its page is unchanged");
+            tracing::error!(notebook = %name, %status, "cells failed; its pages are unchanged");
             failed.push(name);
         }
     }
-    // The index lists every notebook with a page, new or old.
-    let mut pages = Vec::new();
-    for notebook in notebooks_in(dir)? {
-        let file = format!("{}.html", stem(&notebook));
-        if let Ok(modified) = std::fs::metadata(out.join(&file)).and_then(|m| m.modified()) {
-            pages.push((title(&notebook), file, crate::day::minute(modified)));
-        }
-    }
-    std::fs::write(out.join("index.html"), index_html(&pages))?;
-    tracing::info!(pages = pages.len(), index = %out.join("index.html").display(), "wrote the index");
     if failed.is_empty() {
+        tracing::info!(
+            site = %site.display(),
+            "exported; commit and push the site to publish"
+        );
         Ok(())
     } else {
         Err(Error::Import(format!(
@@ -411,7 +620,8 @@ mod tests {
         let dir = notebooks();
         std::fs::write(
             dir.path().join("ror_types.py"),
-            "import marimo\napp = marimo.App()\n    mo.md(\n        \"\"\"\n        # ROR <types>\n",
+            "import marimo\napp = marimo.App()\n    mo.md(\n        \"\"\"\n        # ROR \"types\"\n\n        \
+             The organizations of\n        every version.\n\n        More.\n        \"\"\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -428,14 +638,27 @@ mod tests {
         let found = notebooks_in(dir.path()).unwrap();
         let names: Vec<String> = found.iter().map(|p| stem(p)).collect();
         assert_eq!(names, ["b", "ror_types"]);
-        assert_eq!(title(&found[1]), "ROR <types>");
-        assert_eq!(title(&found[0]), "b");
-        let index = index_html(&[(
-            title(&found[1]),
-            "ror_types.html".into(),
-            "2026-11-30 10:23 UTC".into(),
-        )]);
-        assert!(index.contains("<li><a href=\"ror_types.html\">ROR &lt;types&gt;</a> <small>exported 2026-11-30 10:23 UTC</small></li>"));
+        assert_eq!(
+            heading(&found[1]),
+            (
+                "ROR \"types\"".to_string(),
+                "The organizations of every version.".to_string()
+            )
+        );
+        assert_eq!(heading(&found[0]), ("b".to_string(), String::new()));
+        let page = site_page(
+            "ror_types",
+            "ROR \"types\"",
+            "The organizations.",
+            "2026-11-30 10:23 UTC",
+        );
+        assert!(page.contains("\ntitle: \"ROR \\\"types\\\"\"\n"), "{page}");
+        assert!(page.contains("\nwidth: full\n"));
+        assert!(page.contains("  exported: \"2026-11-30 10:23 UTC\"\n"));
+        assert!(
+            page.ends_with("{{< notebook name=\"ror_types\" >}}\n"),
+            "{page}"
+        );
         let args = export_args(
             Path::new("/n"),
             Path::new("/n/a.py"),
@@ -446,6 +669,46 @@ mod tests {
             args.join(" "),
             "run --project /n marimo export html /n/a.py -o /t/a.html --force --no-include-code"
         );
+    }
+
+    #[test]
+    fn saved_and_new_notebooks_are_noticed() {
+        let dir = notebooks();
+        let notebook = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "import marimo\napp = marimo.App()\n").unwrap();
+            path
+        };
+        let a = notebook("a.py");
+        let found = notebooks_in(dir.path()).unwrap();
+        let mut before = saved(&found);
+        assert!(changed(&mut before, Some(dir.path())).is_empty());
+        // Saved: a later modification time.
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(
+            changed(&mut before, Some(dir.path())),
+            std::slice::from_ref(&a)
+        );
+        assert!(
+            changed(&mut before, Some(dir.path())).is_empty(),
+            "noticed once"
+        );
+        // A new notebook in the folder; not when watching one.
+        let b = notebook("b.py");
+        assert!(changed(&mut before.clone(), None).is_empty());
+        assert_eq!(changed(&mut before, Some(dir.path())), [b]);
+    }
+
+    #[test]
+    fn hugo_serves_the_site() {
+        assert_eq!(hugo_args(true), ["server", "--openBrowser"]);
+        assert_eq!(hugo_args(false), ["server"]);
     }
 
     #[test]
