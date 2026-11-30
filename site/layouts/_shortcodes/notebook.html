@@ -10,32 +10,53 @@
   <a href="https://github.com/commonmeta/hazine/blob/main/notebooks/{{ $name }}.py">notebooks/{{ $name }}.py</a>
   · <a href="{{ $src }}">open on its own page</a>
 </p>
-<iframe class="hazine-notebook" src="{{ $src }}" title="{{ .Page.Title }}" loading="lazy"
+<iframe class="hazine-notebook" data-src="{{ $src }}" title="{{ .Page.Title }}"
   style="width: 100%; min-height: 80vh; border: 0; margin-top: 1rem"></iframe>
+<noscript><a href="{{ $src }}">Open the notebook</a></noscript>
 <script>
   // The notebook is on this site, so its page can be reached into. marimo
   // scrolls inside #App rather than the page: size the frame to #App's
   // content, again as marimo renders, and hide marimo's banner offering to
-  // run the notebook, which can't run without the lake. (With several
-  // notebooks on a page, each frame is set up once.)
-  document.querySelectorAll("iframe.hazine-notebook:not([data-sized])").forEach((frame) => {
-    frame.dataset.sized = "";
-    frame.addEventListener("load", () => {
-      const doc = frame.contentDocument;
-      if (!doc) return;
-      const style = doc.createElement("style");
-      style.textContent = '[data-testid="static-notebook-banner"] { display: none; }';
-      doc.head.appendChild(style);
-      const fit = () => {
-        const app = doc.getElementById("App");
-        const height = app ? app.scrollHeight : doc.documentElement.scrollHeight;
-        if (Math.abs(frame.offsetHeight - height) > 2) {
-          frame.style.height = height + "px";
-        }
-      };
-      new MutationObserver(fit).observe(doc.body, { childList: true, subtree: true });
-      new ResizeObserver(fit).observe(frame);
-      fit();
+  // run the notebook, which can't run without the lake. The notebook's
+  // theme is "system": it takes light or dark from the frame's
+  // color-scheme when it loads, so the frame gets the site's, and reloads
+  // when the site's changes. (With several notebooks on a page, each frame
+  // is set up once.)
+  (() => {
+    const theme = () =>
+      document.documentElement.classList.contains("dark") ? "dark" : "light";
+    const frames = [...document.querySelectorAll("iframe.hazine-notebook:not([data-sized])")];
+    frames.forEach((frame) => {
+      frame.dataset.sized = "";
+      frame.addEventListener("load", () => {
+        const doc = frame.contentDocument;
+        if (!doc) return;
+        const style = doc.createElement("style");
+        style.textContent = '[data-testid="static-notebook-banner"] { display: none; }';
+        doc.head.appendChild(style);
+        const fit = () => {
+          const app = doc.getElementById("App");
+          const height = app ? app.scrollHeight : doc.documentElement.scrollHeight;
+          if (Math.abs(frame.offsetHeight - height) > 2) {
+            frame.style.height = height + "px";
+          }
+        };
+        new MutationObserver(fit).observe(doc.body, { childList: true, subtree: true });
+        new ResizeObserver(fit).observe(frame);
+        fit();
+      });
+      frame.style.colorScheme = theme();
+      frame.src = frame.dataset.src;
     });
-  });
+    // The site's theme toggle (or the system's, followed) changes the class
+    // of <html>: load the notebooks again in the new theme.
+    new MutationObserver(() => {
+      frames.forEach((frame) => {
+        if (frame.style.colorScheme !== theme()) {
+          frame.style.colorScheme = theme();
+          frame.src = frame.dataset.src;
+        }
+      });
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  })();
 </script>

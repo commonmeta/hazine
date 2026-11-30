@@ -24,3 +24,8 @@ line-length = 88
 # marimo's conventions: a cell shows its last expression, and ends with a
 # return (of the names it defines).
 ignore = ["B018", "PLR1711"]
+
+[tool.marimo.display]
+# Follow the browser's light or dark mode, in marimo and in exported pages
+# (the notebooks site sets it from its own theme).
+theme = "system"
