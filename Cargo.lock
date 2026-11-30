@@ -1537,6 +1537,7 @@ dependencies = [
  "object_store",
  "parquet",
  "rayon",
+ "ring",
  "rpassword",
  "rustls",
  "serde",

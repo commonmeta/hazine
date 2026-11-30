@@ -314,6 +314,62 @@ SELECT doi, enriched_value->>'$.affiliation[0].name' AS affiliation
 FROM comet.enrichments WHERE kind = 'author_affiliations' LIMIT 5;
 ```
 
+## Retraction Watch
+
+hazine can import the [Retraction Watch](https://retractionwatch.com)
+database, which Crossref publishes as one CSV (about 70 MB) in
+[crossref/retraction-watch-data](https://gitlab.com/crossref/retraction-watch-data),
+updated every working day. Each row is a notice (retraction, correction,
+expression of concern or reinstatement) about a paper. On the server, as
+root (running `import` daily, e.g. from cron, still imports once a month):
+
+```sh
+sudo hazine retractionwatch import --dry-run   # the version and the file found
+sudo hazine retractionwatch import             # or --file /path/to/retraction_watch.csv
+sudo hazine retractionwatch setup              # point the retractionwatch views at it
+```
+
+The CSV has no versions, so a version is the date of the last commit that
+changed it, e.g. `2026_11_27`, which hazine asks GitLab's API for along with
+the file's SHA-256. `import` makes one a month: while that commit is from the
+same calendar month as the newest import, it does nothing (`--force` imports
+anyway). It uses the CSV in commonmeta's cache (root's
+`~/.cache/commonmeta/retractionwatch/retraction_watch.csv`, and under sudo the
+invoking user's) when it has that commit's SHA-256, or downloads that
+commit's CSV there; a `--file` must be that commit's too. A header other than
+the known one stops the import. The CSV and its Parquet go into the lake's
+bucket:
+
+```
+s3://<bucket>/sources/retractionwatch/2026_11_27/retraction_watch.csv
+s3://<bucket>/sources/retractionwatch/2026_11_27/notices.parquet
+```
+
+The import creates the schema `retractionwatch_<version>` with the tables
+`notices` and `release` (the commit and its time, counts by kind of notice,
+file paths), in one transaction. `notices` has snake_case columns. The cells
+separated by `;` (subjects, institutions, countries, authors, URLs, article
+types, reasons) become lists, and the dates become `DATE`. DOIs are
+lowercased, with none for `unavailable`. A PubMed id of 0 becomes none, and
+`paywalled` becomes a boolean (none for `Unknown`). `--output <dir>` writes
+the Parquet file to a local directory instead (with the `duckdb` CLI).
+`setup` points the views in `retractionwatch` at a version, and creates
+`retractionwatch.releases` and `retractionwatch.history` over every imported
+version.
+
+```sql
+FROM retractionwatch.release;
+SELECT nature, count(*) FROM retractionwatch.notices GROUP BY ALL;
+SELECT unnest(reasons) AS reason, count(*) FROM retractionwatch.notices
+GROUP BY ALL ORDER BY 2 DESC LIMIT 10;
+-- notices added since the previous import
+SELECT n.* FROM retractionwatch.notices AS n
+WHERE n.record_id NOT IN (
+  SELECT record_id FROM retractionwatch.history
+  WHERE version = (SELECT max(version) FROM retractionwatch.releases
+                   WHERE version < (SELECT version FROM retractionwatch.release)));
+```
+
 ## Configuration
 
 Precedence: flags > environment > defaults. See `hazine setup --help` and

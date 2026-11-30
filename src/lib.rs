@@ -21,11 +21,13 @@
 
 mod cache;
 pub mod comet;
+mod day;
 pub mod error;
 mod lake;
 pub mod openalex;
 pub mod orcid;
 mod parts;
+pub mod retractionwatch;
 pub mod ror;
 mod s3;
 pub mod setup;

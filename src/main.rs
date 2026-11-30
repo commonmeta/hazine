@@ -70,6 +70,10 @@ enum Command {
     /// query them (on the server, as root).
     #[command(subcommand)]
     Comet(CometCommand),
+    /// Import the Retraction Watch database into the lake once a month, and
+    /// query it (on the server, as root).
+    #[command(subcommand)]
+    Retractionwatch(RetractionwatchCommand),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -160,6 +164,54 @@ enum CometCommand {
     Setup {
         /// The version, e.g. 2026_02_06_6f4066e [default: the newest
         /// imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum RetractionwatchCommand {
+    /// Import the Retraction Watch database (Crossref's retraction_watch.csv,
+    /// gitlab.com/crossref/retraction-watch-data) into the lake, as schema
+    /// retractionwatch_<date>, e.g. retractionwatch_2026_11_27.
+    ///
+    /// The CSV has no versions, so a version is the date of the last commit
+    /// that changed it (from GitLab's API), and one is imported a month:
+    /// nothing happens while that commit is from the newest import's calendar
+    /// month. The CSV is taken from commonmeta's cache (root's, and
+    /// the sudo user's ~/.cache/commonmeta/retractionwatch) when it has that
+    /// commit's SHA-256, or that commit's CSV is downloaded there. It and its
+    /// Parquet are stored in the lake's bucket, under
+    /// sources/retractionwatch/<version>/.
+    Import {
+        /// A retraction_watch.csv to import, which must be the newest
+        /// commit's (by SHA-256) [default: commonmeta's cache].
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+
+        /// Import now, though the newest commit is from the newest import's
+        /// calendar month, or is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Only write the Parquet file to this directory (needs the duckdb
+        /// CLI); no lake, no root, any OS.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["force", "dry_run"])]
+        output: Option<PathBuf>,
+
+        /// Show the version and the file found; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the retractionwatch schema (retractionwatch.notices,
+    /// .release; .releases and .history over every version) at an imported
+    /// version.
+    Setup {
+        /// The version, e.g. 2026_11_27 [default: the newest imported].
         #[arg(long)]
         release: Option<String>,
 
@@ -825,6 +877,41 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine comet panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Retractionwatch(command) => {
+            // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
+            // the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || match command {
+                RetractionwatchCommand::Import {
+                    file,
+                    force,
+                    output,
+                    dry_run,
+                } => hazine::retractionwatch::import(hazine::retractionwatch::ImportOptions {
+                    file,
+                    force,
+                    output,
+                    dry_run,
+                }),
+                RetractionwatchCommand::Setup { release, dry_run } => {
+                    hazine::retractionwatch::setup(hazine::retractionwatch::SetupOptions {
+                        release,
+                        dry_run,
+                    })
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine retractionwatch failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine retractionwatch panicked");
                     ExitCode::FAILURE
                 }
             }

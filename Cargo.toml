@@ -32,6 +32,8 @@ object_store = { version = "0.14", default-features = false, features = ["aws-ba
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 rayon = "1"
 rpassword = "7"
+# SHA-256 checks of downloads (ring is rustls's provider already).
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
