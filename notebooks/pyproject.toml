@@ -29,3 +29,6 @@ ignore = ["B018", "PLR1711"]
 # Follow the browser's light or dark mode, in marimo and in exported pages
 # (the notebooks site sets it from its own theme).
 theme = "system"
+# Format numbers and dates the same for every reader (3,171, not 3.171),
+# whatever the browser's language.
+locale = "en-US"
