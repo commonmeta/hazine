@@ -6,7 +6,7 @@ description: "The organizations of every imported ROR version, by type. An organ
 width: full
 toc: false
 params:
-  exported: "2026-11-30 11:50 UTC"
+  exported: "2026-11-30 12:36 UTC"
 ---
 
 {{< notebook name="ror_types" >}}

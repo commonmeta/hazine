@@ -6,7 +6,7 @@ description: "The notices in the newest Retraction Watch version: retractions, c
 width: full
 toc: false
 params:
-  exported: "2026-11-30 11:50 UTC"
+  exported: "2026-11-30 12:36 UTC"
 ---
 
 {{< notebook name="retractions" >}}
