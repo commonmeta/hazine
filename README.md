@@ -136,9 +136,10 @@ hazine notebook hermione.front-matter.de ror_types   # open one
 This opens the SSH tunnel like `hazine ui` and runs `marimo edit` in the
 notebooks' own uv project, with the connection in its environment: the
 token reaches the notebooks only that way, never a file. Quit marimo
-(Ctrl-C) to close the tunnel. Options: `--dir` (another notebooks folder),
-`--name`, `--local-port` (tunnel, default 1294), `--port` (marimo, default
-2718), `--no-open`.
+(Ctrl-C) to close the tunnel. Options: `--app` (run them as apps, with
+`marimo run`: outputs and controls, no code), `--dir` (another notebooks
+folder), `--name`, `--local-port` (tunnel, default 1294), `--port` (marimo,
+default 2718), `--no-open`.
 
 `--export` runs the notebooks once and writes them as static HTML pages, with
 an index, to `notebooks/site/` (or the folder given); `--no-code` leaves the

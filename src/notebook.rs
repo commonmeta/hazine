@@ -2,8 +2,9 @@
 //! this machine, connected to a hazine server.
 //!
 //! It opens the SSH tunnel to the server's Quack address, like `hazine ui`,
-//! and starts `marimo edit` in the notebooks folder (`notebooks/` of the
-//! hazine repository, a uv project) with `uv run`. The connection reaches
+//! and starts `marimo edit` (or, with `--app`, `marimo run`) in the
+//! notebooks folder (`notebooks/` of the hazine repository, a uv project)
+//! with `uv run`. The connection reaches
 //! the notebooks through the environment: `HAZINE_QUACK_URI` (the tunnel),
 //! `HAZINE_NAME` (the server's name in DuckDB) and `HAZINE_TOKEN`. Their
 //! `lake.connect()` attaches the server with it; the token appears in no
@@ -49,6 +50,9 @@ pub struct Options {
     pub notebook: Option<PathBuf>,
     /// Open marimo in the browser; else only print its URL.
     pub open: bool,
+    /// Run the notebooks as apps (`marimo run`: outputs and controls, no
+    /// code, no editing) rather than edit them.
+    pub app: bool,
     /// Export the notebooks as static HTML pages to this folder, rather than
     /// open them.
     pub export: Option<PathBuf>,
@@ -108,13 +112,13 @@ fn target(dir: &Path, notebook: Option<&Path>) -> Result<PathBuf, Error> {
 }
 
 /// The arguments of `uv` that run marimo on `target`.
-fn marimo_args(dir: &Path, target: &Path, port: u16, open: bool) -> Vec<String> {
+fn marimo_args(dir: &Path, target: &Path, port: u16, open: bool, app: bool) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "run".into(),
         "--project".into(),
         dir.display().to_string(),
         "marimo".into(),
-        "edit".into(),
+        if app { "run" } else { "edit" }.into(),
         target.display().to_string(),
         "--port".into(),
         port.to_string(),
@@ -177,7 +181,13 @@ pub async fn run(options: Options) -> Result<(), Error> {
 
     let mut marimo = Command::new(&options.uv);
     marimo
-        .args(marimo_args(&dir, &target, options.port, options.open))
+        .args(marimo_args(
+            &dir,
+            &target,
+            options.port,
+            options.open,
+            options.app,
+        ))
         .current_dir(&dir)
         .envs(env)
         .kill_on_drop(true);
@@ -440,14 +450,25 @@ mod tests {
 
     #[test]
     fn marimo_runs_in_the_notebooks_project() {
-        let args = marimo_args(Path::new("notebooks"), Path::new("notebooks"), 2718, true);
+        let args = marimo_args(
+            Path::new("notebooks"),
+            Path::new("notebooks"),
+            2718,
+            true,
+            false,
+        );
         assert_eq!(
             args.join(" "),
             "run --project notebooks marimo edit notebooks --port 2718"
         );
         assert!(
-            marimo_args(Path::new("n"), Path::new("n/a.py"), 2719, false)
+            marimo_args(Path::new("n"), Path::new("n/a.py"), 2719, false, false)
                 .ends_with(&["--headless".to_string()])
+        );
+        let app = marimo_args(Path::new("n"), Path::new("n/a.py"), 2718, true, true);
+        assert_eq!(
+            app.join(" "),
+            "run --project n marimo run n/a.py --port 2718"
         );
     }
 }

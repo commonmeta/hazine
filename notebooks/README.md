@@ -45,6 +45,17 @@ packages with `uv add --project notebooks <package>`, and commit
 `pyproject.toml` and `uv.lock` with the notebook. Format and lint with
 `uvx ruff format notebooks` and `uvx ruff check notebooks`.
 
+## As apps
+
+```sh
+hazine notebook hermione.front-matter.de --app               # all, as a gallery
+hazine notebook hermione.front-matter.de retractions --app   # one
+```
+
+`--app` runs the notebooks with `marimo run`: their outputs and controls,
+live against the lake through the tunnel, without the code and without
+editing. Like `hazine notebook` itself, it runs only on your machine.
+
 ## Publishing
 
 The notebooks are published as static pages: each is run once against the

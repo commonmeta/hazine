@@ -671,6 +671,11 @@ struct NotebookArgs {
     #[arg(long)]
     no_open: bool,
 
+    /// Run the notebooks as apps (marimo run): their outputs and controls,
+    /// live against the lake, without the code and without editing.
+    #[arg(long, conflicts_with = "export")]
+    app: bool,
+
     /// Rather than open the notebooks, run each once and write it as a
     /// static HTML page, with an index.html, to publish (the GitHub Pages
     /// workflow deploys notebooks/site). A notebook whose cells fail keeps
@@ -710,6 +715,7 @@ impl From<NotebookArgs> for hazine::notebook::Options {
             port: args.port,
             token: args.token,
             open: !args.no_open,
+            app: args.app,
             export: args.export,
             include_code: !args.no_code,
             uv: args.uv,
