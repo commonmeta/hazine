@@ -66,6 +66,10 @@ git push
 its old page, and the export fails naming it, so a broken run never replaces
 a good page. Pushing changes to `notebooks/site/` on `main` runs the
 `notebooks` workflow (`.github/workflows/notebooks.yml`), which deploys the
-folder to GitHub Pages; it only deploys, since rendering needs the tunnel.
-Once, in the repository's settings under Pages, set the source to "GitHub
-Actions".
+folder to GitHub Pages at <https://notebooks.commonmeta.org>; it only
+deploys, since rendering needs the tunnel.
+
+Set up once, in the repository's settings under Pages: the source "GitHub
+Actions", and the custom domain `notebooks.commonmeta.org`, whose DNS has a
+`CNAME` record to `commonmeta.github.io`. Then tick "Enforce HTTPS" once
+GitHub has issued the certificate.

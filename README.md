@@ -142,8 +142,8 @@ token reaches the notebooks only that way, never a file. Quit marimo
 
 `--export` runs the notebooks once and writes them as static HTML pages, with
 an index, to `notebooks/site/` (or the folder given); `--no-code` leaves the
-code out. Committed and pushed, they're deployed to GitHub Pages by the
-`notebooks` workflow. See [notebooks/README.md](notebooks/README.md) for
+code out. Committed and pushed, they're deployed by the `notebooks` workflow
+to GitHub Pages, at <https://notebooks.commonmeta.org>. See [notebooks/README.md](notebooks/README.md) for
 writing and publishing notebooks.
 
 ## OpenAlex

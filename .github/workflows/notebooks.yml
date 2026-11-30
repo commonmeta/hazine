@@ -1,4 +1,6 @@
-# Publish the exported notebooks (notebooks/site/) on GitHub Pages.
+# Publish the exported notebooks (notebooks/site/) on GitHub Pages, at
+# https://notebooks.commonmeta.org (the custom domain is set in the
+# repository's Pages settings; its DNS has a CNAME to commonmeta.github.io).
 #
 # The pages are rendered where the hazine lake is reachable, with
 # `hazine notebook <host> --export`, and committed: rendering needs the SSH
