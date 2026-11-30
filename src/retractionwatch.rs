@@ -31,7 +31,7 @@ use serde::Deserialize;
 use crate::Error;
 use crate::cache;
 use crate::day;
-use crate::lake::{CSV, Limits, Runner, last_count, pairs, register_sql};
+use crate::lake::{CSV, Limits, ROW_GROUP_SIZE, Runner, last_count, pairs, register_sql};
 use crate::s3::Bucket;
 use crate::setup;
 use crate::tempdir::TempDir;
@@ -360,7 +360,8 @@ fn convert_sql(csv: &Path, parquet: &str) -> String {
     ];
     format!(
         "COPY (\n  SELECT\n    {}\n  FROM read_csv('{}', header = true, all_varchar = true)\n  \
-         ORDER BY record_id\n) TO '{}' (FORMAT parquet, COMPRESSION zstd);\n",
+         ORDER BY original_paper_doi, record_id\n\
+         ) TO '{}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP_SIZE});\n",
         columns.join(",\n    "),
         sql_str(&csv.display().to_string()),
         sql_str(parquet)
@@ -869,6 +870,8 @@ mod tests {
             "strptime(\"RetractionDate\", '%m/%d/%Y %H:%M')::DATE AS retraction_date",
             "'^10\\.\\d{4,9}/\\S+$') THEN lower(trim(\"OriginalPaperDOI\")) END AS original_paper_doi",
             "nullif(\"RetractionPubMedID\"::BIGINT, 0) AS retraction_pubmed_id",
+            "ORDER BY original_paper_doi, record_id\n) TO 's3://lake/sources/retractionwatch/\
+             2026_11_27/notices.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000);",
             "CREATE TABLE retractionwatch_2026_11_27.notices AS FROM read_parquet(\
              's3://lake/sources/retractionwatch/2026_11_27/notices.parquet') LIMIT 0;\n\
              CALL ducklake_add_data_files(current_database(), 'notices', \

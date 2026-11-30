@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::cache;
+use crate::lake::ROW_GROUP_SIZE;
 use crate::setup;
 
 /// The license key's variable, in the environment or in `hazine.env`.
@@ -250,10 +251,11 @@ pub(crate) fn copy_sql(csv_dir: &Path, locations: &str, blocks: &str) -> String 
     format!(
         "COPY (FROM read_csv('{locations_csv}', header = true, all_varchar = true)\n  \
            SELECT * REPLACE (geoname_id::BIGINT AS geoname_id, \
-           is_in_european_union::BOOLEAN AS is_in_european_union))\n  \
-           TO '{locations}' (FORMAT parquet, COMPRESSION zstd);\n\
+           is_in_european_union::BOOLEAN AS is_in_european_union)\n  \
+           ORDER BY geoname_id)\n  \
+           TO '{locations}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP_SIZE});\n\
          COPY ({ipv4}\n  UNION ALL BY NAME {ipv6})\n  \
-           TO '{blocks}' (FORMAT parquet, COMPRESSION zstd);\n",
+           TO '{blocks}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP_SIZE});\n",
         locations_csv = csv(LOCATIONS_CSV),
         ipv4 = blocks_csv(IPV4_CSV, 4),
         ipv6 = blocks_csv(IPV6_CSV, 6),
@@ -336,6 +338,9 @@ mod tests {
         let sql = copy_sql(&out, "s3://lake/l.parquet", "s3://lake/b.parquet");
         assert!(sql.contains("SELECT 6::UTINYINT AS ip_version, * FROM read_csv('"));
         assert!(sql.contains("GeoLite2-City-Blocks-IPv6.csv', header = true"));
-        assert!(sql.contains("TO 's3://lake/b.parquet' (FORMAT parquet, COMPRESSION zstd);"));
+        assert!(sql.contains(
+            "TO 's3://lake/b.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000);"
+        ));
+        assert!(sql.contains("ORDER BY geoname_id)"));
     }
 }

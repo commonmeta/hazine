@@ -520,7 +520,8 @@ fn import_sql(secret: &str, release: &Release, dir: &Path, archive: &str, record
            SELECT id,\n         \
              (list_filter(names, lambda n: list_contains(n.types, 'ror_display'))[1]).value AS name,\n         \
              * EXCLUDE (id)\n  \
-           FROM read_parquet('{remote_parquet}');\n\
+           FROM read_parquet('{remote_parquet}')\n  \
+           ORDER BY id;\n\
          CREATE TABLE {schema}.{RELEASE} AS SELECT\n  \
            '{version}' AS version,\n  \
            DATE '{date}' AS release_date,\n  \
@@ -970,7 +971,7 @@ mod tests {
              TO 's3://hazine/sources/ror/v2.16/v2.16-2026-11-19-ror-data.zip' (FORMAT blob);",
             "TO 's3://hazine/sources/ror/v2.16/v2.16-2026-11-19-ror-data.parquet' (FORMAT blob);",
             "BEGIN;\nDROP TABLE IF EXISTS ror_v2_16.organizations;",
-            "FROM read_parquet('s3://hazine/sources/ror/v2.16/v2.16-2026-11-19-ror-data.parquet');",
+            "FROM read_parquet('s3://hazine/sources/ror/v2.16/v2.16-2026-11-19-ror-data.parquet')\n  ORDER BY id;",
             "'v2.16' AS version,",
             "DATE '2026-11-19' AS release_date,",
             "'https://doi.org/10.5281/zenodo.24378467' AS doi,",

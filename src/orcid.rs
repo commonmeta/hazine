@@ -747,7 +747,8 @@ fn import_sql(
          CREATE TABLE {schema}.{PEOPLE} AS\n  \
            SELECT * EXCLUDE (error_code, xml)\n  \
            FROM read_parquet([\n    {files}\n  ])\n  \
-           WHERE error_code IS NULL AND id IS NOT NULL;\n\
+           WHERE error_code IS NULL AND id IS NOT NULL\n  \
+           ORDER BY orcid;\n\
          CREATE TABLE {schema}.{RELEASE} AS SELECT\n  \
            '{version}' AS version,\n  \
            {year} AS year,\n  \
@@ -1400,7 +1401,7 @@ mod tests {
             "BEGIN;\nDROP TABLE IF EXISTS orcid_2026_10.people;",
             "SELECT * EXCLUDE (error_code, xml)",
             "'s3://lake/sources/orcid/2026_10/ORCID_2026_10_summaries/part-00000.parquet'",
-            "WHERE error_code IS NULL AND id IS NOT NULL;",
+            "WHERE error_code IS NULL AND id IS NOT NULL\n  ORDER BY orcid;",
             "'2026_10' AS version,",
             "1::BIGINT AS people,",
             "COMMIT;\nSELECT count(*) FROM orcid_2026_10.people;",

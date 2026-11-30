@@ -101,6 +101,10 @@ pub(crate) fn is_identifier(value: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// Rows per row group of the Parquet hazine writes with DuckDB: smaller
+/// than DuckDB's default, so that a lookup on the sort key reads less.
+pub(crate) const ROW_GROUP_SIZE: usize = 100_000;
+
 /// SQL that creates `schema.table` with the columns of the Parquet file at
 /// `url`, and registers the file as its data rather than copying it into the
 /// lake's data path. DuckLake then owns the file: once the table is dropped

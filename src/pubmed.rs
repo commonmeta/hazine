@@ -24,7 +24,7 @@ use commonmeta::pubmed::{PMC_IDS_CACHE_KEY as FILE, PMC_IDS_URL as URL};
 use crate::Error;
 use crate::cache;
 use crate::day;
-use crate::lake::{CSV, Limits, Runner, last_count, pairs, register_sql};
+use crate::lake::{CSV, Limits, ROW_GROUP_SIZE, Runner, last_count, pairs, register_sql};
 use crate::s3::Bucket;
 use crate::setup;
 use crate::tempdir::TempDir;
@@ -271,8 +271,9 @@ fn convert_sql(csv: &Path, parquet: &str) -> String {
     ];
     format!(
         "COPY (\n  SELECT\n    {}\n  FROM read_csv('{}', header = true, all_varchar = true, \
-         delim = ',', quote = '\"', escape = '\"', compression = 'gzip')\n\
-         ) TO '{}' (FORMAT parquet, COMPRESSION zstd);\n",
+         delim = ',', quote = '\"', escape = '\"', compression = 'gzip')\n  \
+         ORDER BY doi, pmcid\n\
+         ) TO '{}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP_SIZE});\n",
         columns.join(",\n    "),
         sql_str(&csv.display().to_string()),
         sql_str(parquet)
@@ -668,6 +669,8 @@ mod tests {
             "\"PMID\"::BIGINT AS pmid",
             "THEN lower(trim(\"DOI\")) END AS doi",
             "\"Release Date\" = 'live' AS live",
+            "ORDER BY doi, pmcid\n) TO 's3://lake/sources/pubmed/2026_11_29/articles.parquet' \
+             (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000);",
             "CREATE TABLE pubmed_2026_11_29.articles AS FROM read_parquet(\
              's3://lake/sources/pubmed/2026_11_29/articles.parquet') LIMIT 0;\n\
              CALL ducklake_add_data_files(current_database(), 'articles', \

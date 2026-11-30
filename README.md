@@ -581,7 +581,7 @@ The settings are kept in `hazine.env` (`HAZINE_DAILY_SCHEDULE`,
 and stay the same when setup is run again; changing them doesn't restart the
 Quack server. Setup checks the schedules with `systemd-analyze calendar`.
 
-## Storage
+## Storage and lookups
 
 **One copy of the Parquet.** Where a table is the Parquet file hazine
 converted, unchanged, hazine doesn't copy it into the lake's data path: it
@@ -595,6 +595,29 @@ is dropped and the snapshots that use it expire, DuckLake's cleanup deletes
 it. So each import names its Parquet anew, e.g.
 `articles-20261130T040312Z.parquet`, and a re-import (`--force`) never
 reuses a file an earlier table had. The original download stays beside it.
+
+**Fast point lookups.** Parquet has no indexes, but each row group records
+the smallest and largest value of each column, and DuckDB skips row groups
+that can't hold the value it looks for. So tables are sorted by the
+identifier they're looked up by, and the Parquet hazine writes has row groups
+of 100,000 rows:
+
+| Table | Sorted by |
+|-------|-----------|
+| `ror.organizations` | `id` |
+| `orcid.people` | `orcid` |
+| `comet.enrichments` | `doi` |
+| `pubmed.articles` | `doi`, then `pmcid` |
+| `retractionwatch.notices` | `original_paper_doi` |
+| `wikidata.identifiers` | `scheme`, `id` (e.g. a ROR id) |
+| `wikidata.organizations` | `wikidata` |
+| `geonames.places`, `geonames.geolite2_city_locations` | `id`, `geoname_id` |
+
+Looking up a DOI in PubMed's 12.7 million `articles` then reads one row group
+of 127 instead of all of them (8 ms instead of 63 ms locally, and far less
+transferred from S3); sorted, the file is also 28% smaller. A lookup by
+another column (`pmid`) still scans. OpenAlex's tables are imported as
+OpenAlex publishes them, unsorted.
 
 ## Configuration
 

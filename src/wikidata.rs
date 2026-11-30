@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::Error;
 use crate::cache;
 use crate::day;
-use crate::lake::{CSV, Limits, Runner, last_count, pairs, register_sql};
+use crate::lake::{CSV, Limits, ROW_GROUP_SIZE, Runner, last_count, pairs, register_sql};
 use crate::s3::Bucket;
 use crate::setup;
 use crate::tempdir::TempDir;
@@ -338,10 +338,12 @@ fn convert_sql(csvs: &[(&str, PathBuf)], identifiers: &str, organizations: &str)
     format!(
         "CREATE OR REPLACE TEMP TABLE wikidata_ids AS\n  \
            SELECT DISTINCT * FROM (\n    {union}\n  )\n  \
-           WHERE wikidata <> '' AND id <> ''\n  ORDER BY wikidata, scheme, id;\n\
-         COPY wikidata_ids TO '{identifiers}' (FORMAT parquet, COMPRESSION zstd);\n\
+           WHERE wikidata <> '' AND id <> ''\n  ORDER BY scheme, id, wikidata;\n\
+         COPY wikidata_ids TO '{identifiers}'\n  \
+           (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP_SIZE});\n\
          COPY (SELECT wikidata,\n    {lists}\n  FROM wikidata_ids GROUP BY wikidata \
-           ORDER BY wikidata)\n  TO '{organizations}' (FORMAT parquet, COMPRESSION zstd);\n",
+           ORDER BY wikidata)\n  \
+           TO '{organizations}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP_SIZE});\n",
         identifiers = sql_str(identifiers),
         organizations = sql_str(organizations),
     )
@@ -764,6 +766,7 @@ mod tests {
             "FROM read_csv('/tmp/x/ringgold.csv', header = true, all_varchar = true",
             "list(DISTINCT id ORDER BY id) FILTER (WHERE scheme = 'ringgold') AS ringgold",
             "TO 's3://lake/sources/wikidata/2026_11_30/organizations.parquet'",
+            "ORDER BY scheme, id, wikidata;",
             "CREATE TABLE wikidata_2026_11_30.identifiers AS FROM read_parquet(\
              's3://lake/sources/wikidata/2026_11_30/identifiers.parquet') LIMIT 0;\n\
              CALL ducklake_add_data_files(current_database(), 'identifiers', \

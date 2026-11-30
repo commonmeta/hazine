@@ -542,7 +542,8 @@ fn import_sql(limits: &Limits, secret: &str, imported: &Imported) -> String {
          DROP TABLE IF EXISTS {schema}.{RELEASE};\n\
          CREATE TABLE {schema}.{ENRICHMENTS} AS\n  \
            SELECT * REPLACE (original_value::JSON AS original_value, enriched_value::JSON AS enriched_value)\n  \
-           FROM read_parquet([\n    {parts}\n  ]);\n\
+           FROM read_parquet([\n    {parts}\n  ])\n  \
+           ORDER BY doi, kind, line;\n\
          CREATE TABLE {schema}.{RELEASE} AS SELECT\n  \
            '{version}' AS version,\n  \
            '{commit}' AS commit,\n  \
