@@ -52,9 +52,9 @@ pub struct Options {
 
 /// The token and Quack address in the server's env file.
 #[derive(Clone)]
-struct Remote {
-    token: String,
-    quack_addr: SocketAddr,
+pub(crate) struct Remote {
+    pub token: String,
+    pub quack_addr: SocketAddr,
 }
 
 /// Run the DuckDB UI attached to the server until the DuckDB CLI exits.
@@ -70,8 +70,14 @@ pub async fn run(options: Options) -> Result<(), Error> {
     let version = check_version(&options.duckdb).await?;
     tracing::info!(%version, duckdb = %options.duckdb.display(), "found DuckDB");
 
-    let remote = remote(&options).await?;
-    let mut tunnel = open_tunnel(&options, remote.quack_addr).await?;
+    let remote = remote(&options.host, &options.ssh, options.token.as_deref()).await?;
+    let mut tunnel = open_tunnel(
+        &options.host,
+        &options.ssh,
+        options.local_port,
+        remote.quack_addr,
+    )
+    .await?;
     tracing::info!(
         host = %options.host,
         local = %format!("127.0.0.1:{}", options.local_port),
@@ -125,12 +131,16 @@ pub async fn run(options: Options) -> Result<(), Error> {
     Ok(())
 }
 
-/// The token and Quack address: the token from the options if given, the
-/// rest from the server's env file over SSH.
-async fn remote(options: &Options) -> Result<Remote, Error> {
+/// The token and Quack address of the server at `host`: the token given, if
+/// any, the rest from the server's env file over SSH.
+pub(crate) async fn remote(
+    host: &str,
+    ssh: &std::path::Path,
+    token: Option<&str>,
+) -> Result<Remote, Error> {
     let default_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 1294));
-    let output = Command::new(&options.ssh)
-        .args(["-o", "BatchMode=yes", "--", &options.host])
+    let output = Command::new(ssh)
+        .args(["-o", "BatchMode=yes", "--", host])
         .arg(format!(
             "sudo -n grep -E '^(QUACK_TOKEN|HAZINE_QUACK_ADDR)=' {REMOTE_ENV}"
         ))
@@ -138,7 +148,7 @@ async fn remote(options: &Options) -> Result<Remote, Error> {
         .output()
         .await
         .map_err(|source| Error::Spawn {
-            program: options.ssh.clone(),
+            program: ssh.to_path_buf(),
             source,
         })?;
     let env = render::parse_env(&String::from_utf8_lossy(&output.stdout));
@@ -146,20 +156,20 @@ async fn remote(options: &Options) -> Result<Remote, Error> {
         Some(addr) => addr.parse().map_err(|_| {
             Error::Tunnel(format!(
                 "HAZINE_QUACK_ADDR on {} is not an address: {addr:?}",
-                options.host
+                host
             ))
         })?,
         None => default_addr,
     };
-    let token = match (&options.token, env.get("QUACK_TOKEN")) {
-        (Some(token), _) if !token.is_empty() => token.clone(),
+    let token = match (token, env.get("QUACK_TOKEN")) {
+        (Some(token), _) if !token.is_empty() => token.to_string(),
         (_, Some(token)) if !token.is_empty() => token.clone(),
         _ => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Error::Tunnel(format!(
                 "cannot read the token from {REMOTE_ENV} on {} ({}); set {TOKEN_ENV}, \
                  or allow sudo without a password there",
-                options.host,
+                host,
                 stderr.trim().lines().last().unwrap_or("no output"),
             )));
         }
@@ -167,26 +177,34 @@ async fn remote(options: &Options) -> Result<Remote, Error> {
     Ok(Remote { token, quack_addr })
 }
 
-/// Start `ssh -N -L` and wait until the local end accepts connections.
-async fn open_tunnel(options: &Options, remote: SocketAddr) -> Result<Child, Error> {
-    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, options.local_port));
+/// Start `ssh -N -L` from `local_port` to `remote` on `host`, and wait until
+/// the local end accepts connections.
+pub(crate) async fn open_tunnel(
+    host: &str,
+    ssh: &std::path::Path,
+    local_port: u16,
+    remote: SocketAddr,
+) -> Result<Child, Error> {
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, local_port));
     // A port in use would make ssh forward nothing, or connect us elsewhere.
-    port_free(options.local_port).map_err(|_| {
+    port_free(local_port).map_err(|_| {
         Error::Tunnel(format!(
             "local port {} is in use; pick another with --local-port",
-            options.local_port
+            local_port
         ))
     })?;
-    let mut ssh = Command::new(&options.ssh);
-    ssh.args(tunnel_args(local, remote, &options.host))
+    let mut command = Command::new(ssh);
+    command
+        .args(tunnel_args(local, remote, host))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        // Its own process group: Ctrl-C in DuckDB must not end the tunnel.
+        // Its own process group: Ctrl-C in DuckDB or marimo must not end
+        // the tunnel.
         .process_group(0)
         .kill_on_drop(true);
-    let mut child = ssh.spawn().map_err(|source| Error::Spawn {
-        program: options.ssh.clone(),
+    let mut child = command.spawn().map_err(|source| Error::Spawn {
+        program: ssh.to_path_buf(),
         source,
     })?;
     let deadline = tokio::time::Instant::now() + TUNNEL_TIMEOUT;
@@ -208,7 +226,7 @@ async fn open_tunnel(options: &Options, remote: SocketAddr) -> Result<Child, Err
         if tokio::time::Instant::now() > deadline {
             return Err(Error::Tunnel(format!(
                 "the tunnel to {} did not open within {TUNNEL_TIMEOUT:?}",
-                options.host
+                host
             )));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -218,7 +236,7 @@ async fn open_tunnel(options: &Options, remote: SocketAddr) -> Result<Child, Err
 /// Fails if something listens on `port` on localhost, over IPv4 or IPv6: a
 /// DuckDB UI, for one, listens on `[::1]` only, so binding 127.0.0.1 alone
 /// would not notice it.
-fn port_free(port: u16) -> std::io::Result<()> {
+pub(crate) fn port_free(port: u16) -> std::io::Result<()> {
     for ip in [
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -300,7 +318,7 @@ pub fn default_name(host: &str) -> String {
 }
 
 /// A database name: letters, digits and `_`, not starting with a digit.
-fn check_name(name: &str) -> Result<(), Error> {
+pub(crate) fn check_name(name: &str) -> Result<(), Error> {
     let valid = !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
