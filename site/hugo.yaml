@@ -24,9 +24,6 @@ outputs:
 
 menu:
   main:
-    - name: Notebooks
-      pageRef: /
-      weight: 1
     - name: About
       pageRef: /about
       weight: 2

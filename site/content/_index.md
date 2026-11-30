@@ -1,5 +1,7 @@
 ---
 title: Commonmeta Notebooks
+# The docs layout, for the notebooks' sidebar (the menu has no Notebooks).
+type: docs
 # The notebooks were listed at /notebooks/; keep its links working.
 aliases: [/notebooks/]
 cascade:
@@ -16,8 +18,7 @@ page is a snapshot: the notebook run once against the lake, with its tables
 and charts (which stay interactive) but without the lake behind them. The
 notebooks are in the
 [hazine repository](https://github.com/commonmeta/hazine/tree/main/notebooks).
-
-{{< notebooks >}}
+Pick one in the sidebar.
 
 ## Running and publishing
 
