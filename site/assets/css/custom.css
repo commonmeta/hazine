@@ -5,3 +5,14 @@
   --primary-saturation: 72%;
   --primary-lightness: 51%;
 }
+
+/* A notebook's page: the notebook's own first heading is its title, so the
+   page's is only for screen readers. */
+.content:has(iframe.hazine-notebook) h1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

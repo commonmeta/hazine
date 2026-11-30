@@ -4,10 +4,13 @@ title: Commonmeta Notebooks
 type: docs
 # The notebooks were listed at /notebooks/; keep its links working.
 aliases: [/notebooks/]
+# No breadcrumbs: the site is one level deep, so they only repeat the title.
+breadcrumbs: false
 cascade:
   - target:
       kind: page
     type: docs
+    breadcrumbs: false
 ---
 
 Analyses of Open Research Information: ROR, ORCID, OpenAlex, Retraction
