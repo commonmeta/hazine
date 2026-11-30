@@ -49,11 +49,13 @@ params:
   navbar:
     displayTitle: true
     displayLogo: true
+    # The boat of the Cool Britannia illustrations, cropped to its shape
+    # (images/icon.png is the square one).
     logo:
-      path: images/icon.png
-      dark: images/icon.png
+      path: images/logo.png
+      dark: images/logo.png
       height: 24
-      width: 24
+      width: 44
   page:
     width: normal
   theme:
