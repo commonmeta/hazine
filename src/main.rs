@@ -82,6 +82,10 @@ enum Command {
     /// query them (on the server, as root).
     #[command(subcommand)]
     Pubmed(PubmedCommand),
+    /// Import Wikidata's organization identifiers (ROR, Ringgold, OpenAlex)
+    /// into the lake, and query them (on the server, as root).
+    #[command(subcommand)]
+    Wikidata(WikidataCommand),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -172,6 +176,57 @@ enum CometCommand {
     Setup {
         /// The version, e.g. 2026_02_06_6f4066e [default: the newest
         /// imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WikidataCommand {
+    /// Import Wikidata's organization identifiers into the lake, as schema
+    /// wikidata_<date>, e.g. wikidata_2026_11_30: the ROR (P6782), Ringgold
+    /// (P3500) and OpenAlex (P10283: institutions, funders, publishers) ids
+    /// of every Wikidata item, mapped through the item.
+    ///
+    /// hazine asks Wikidata's SPARQL endpoint once per identifier, and keeps
+    /// the three CSV answers in commonmeta's cache (root's, and the sudo
+    /// user's ~/.cache/commonmeta/wikidata) for the month; a version is the day
+    /// they were fetched. They and the Parquet are stored in the lake's
+    /// bucket, under sources/wikidata/<version>/. A version already imported
+    /// is skipped.
+    Import {
+        /// A directory with wikidata-ror.csv, wikidata-ringgold.csv and
+        /// wikidata-openalex.csv [default: commonmeta's cache].
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+
+        /// Ask Wikidata again, though the cache has answers younger than 30
+        /// days.
+        #[arg(long, conflicts_with = "dir")]
+        refresh: bool,
+
+        /// Import again, though this version is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Only write the Parquet files to this directory (needs the duckdb
+        /// CLI); no lake, no root, any OS.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["force", "dry_run"])]
+        output: Option<PathBuf>,
+
+        /// Show the version and the files found; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the wikidata schema (wikidata.identifiers,
+    /// .organizations, .release; .releases and .history over every version)
+    /// at an imported version.
+    Setup {
+        /// The version, e.g. 2026_11_30 [default: the newest imported].
         #[arg(long)]
         release: Option<String>,
 
@@ -1029,6 +1084,40 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine geonames panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Wikidata(command) => {
+            // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
+            // the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || match command {
+                WikidataCommand::Import {
+                    dir,
+                    refresh,
+                    force,
+                    output,
+                    dry_run,
+                } => hazine::wikidata::import(hazine::wikidata::ImportOptions {
+                    dir,
+                    refresh,
+                    force,
+                    output,
+                    dry_run,
+                }),
+                WikidataCommand::Setup { release, dry_run } => {
+                    hazine::wikidata::setup(hazine::wikidata::SetupOptions { release, dry_run })
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine wikidata failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine wikidata panicked");
                     ExitCode::FAILURE
                 }
             }

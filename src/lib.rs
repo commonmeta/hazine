@@ -39,6 +39,7 @@ mod tempdir;
 mod tls;
 pub mod token;
 pub mod ui;
+pub mod wikidata;
 
 pub use error::Error;
 pub use supervisor::{Config, MIN_DUCKDB_MAJOR, QUACK_ADDR_ENV, TOKEN_ENV};

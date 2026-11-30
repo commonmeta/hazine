@@ -316,6 +316,59 @@ SELECT doi, enriched_value->>'$.affiliation[0].name' AS affiliation
 FROM comet.enrichments WHERE kind = 'author_affiliations' LIMIT 5;
 ```
 
+## Wikidata organization identifiers
+
+hazine can import Wikidata's (CC0) organization identifiers: the ROR
+(P6782), Ringgold (P3500) and OpenAlex (P10283; institutions, funders and
+publishers) ids of every Wikidata item, so that each maps to the others
+through the item. On the server, as root:
+
+```sh
+sudo hazine wikidata import --dry-run   # the version and the files found
+sudo hazine wikidata import             # or --dir /path/to/the/three/csvs
+sudo hazine wikidata setup              # point the wikidata views at it
+```
+
+Wikidata has no dump of just these, so hazine asks its SPARQL endpoint once
+per identifier (a few seconds to a minute each, retried when the service
+drops the request) and keeps each answer as the CSV Wikidata sent
+(`wikidata-ror.csv`, `wikidata-ringgold.csv`, `wikidata-openalex.csv`) in
+commonmeta's cache (root's `~/.cache/commonmeta/wikidata`, and under sudo
+the invoking user's) for the rest of the calendar month. A version is the day they were
+fetched, e.g. `2026_11_30`, so `import` makes one a month unless `--refresh`
+asks Wikidata again. The CSVs and the Parquet go into the lake's bucket:
+
+```
+s3://<bucket>/sources/wikidata/2026_11_30/wikidata-ror.csv
+s3://<bucket>/sources/wikidata/2026_11_30/identifiers.parquet
+s3://<bucket>/sources/wikidata/2026_11_30/organizations.parquet
+```
+
+The mappings are many-to-many (some items have several RORs, some RORs are
+on several items), so they're stored in long form, not as pairs. The import
+creates the schema `wikidata_<version>` with the tables `identifiers` (one
+row per statement: `wikidata` Q-id, `scheme`, `id`), `organizations` (one
+row per item, with lists `ror`, `ringgold` and `openalex`) and `release`
+(counts, file paths), in one transaction. ROR ids are stored bare and
+lowercased, OpenAlex ids bare and uppercased. A version that's already
+imported is skipped (`--force` imports it again); `--output <dir>` writes the
+Parquet files to a local directory instead (with the `duckdb` CLI). `setup`
+points the views in `wikidata` at a version, and creates `wikidata.releases`
+and `wikidata.history` over every imported version.
+
+```sql
+FROM wikidata.release;
+-- Ringgold to ROR
+SELECT r.id AS ringgold, o.id AS ror
+FROM wikidata.identifiers AS r JOIN wikidata.identifiers AS o USING (wikidata)
+WHERE r.scheme = 'ringgold' AND o.scheme = 'ror';
+-- ROR organizations with their Ringgold and OpenAlex ids
+SELECT o.name, w.ringgold, w.openalex
+FROM ror.organizations AS o
+JOIN wikidata.identifiers AS i ON i.scheme = 'ror' AND 'https://ror.org/' || i.id = o.id
+JOIN wikidata.organizations AS w USING (wikidata);
+```
+
 ## PubMed Central ids
 
 hazine can import NCBI's
