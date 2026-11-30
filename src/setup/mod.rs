@@ -46,6 +46,8 @@ pub struct Options {
     pub pg_password: Option<String>,
     pub s3_key_id: Option<String>,
     pub s3_secret: Option<String>,
+    /// Optional; kept from the existing env file if not given.
+    pub maxmind_license_key: Option<String>,
     /// The DuckDB release to install, e.g. `2.0.1`.
     pub duckdb_version: String,
     pub quack_addr: SocketAddr,
@@ -93,6 +95,11 @@ pub fn run(options: Options) -> Result<(), Error> {
                 pg_password: "[REDACTED]".into(),
                 s3_key_id: "[REDACTED]".into(),
                 s3_secret: "[REDACTED]".into(),
+                maxmind_license_key: if secrets.maxmind_license_key.is_empty() {
+                    String::new()
+                } else {
+                    "[REDACTED]".into()
+                },
             },
             &options.catalog,
             &options.storage,
@@ -238,6 +245,13 @@ fn secrets(options: &Options, env_path: &Path) -> Result<Secrets, Error> {
             "HAZINE_S3_SECRET",
             "S3 secret access key",
         )?,
+        // Optional, so never asked for: given, else kept, else none.
+        maxmind_license_key: options
+            .maxmind_license_key
+            .clone()
+            .filter(|v| !v.is_empty())
+            .or_else(|| existing.get("MAXMIND_LICENSE_KEY").cloned())
+            .unwrap_or_default(),
     })
 }
 

@@ -23,6 +23,8 @@ mod cache;
 pub mod comet;
 mod day;
 pub mod error;
+mod geolite2;
+pub mod geonames;
 mod lake;
 pub mod openalex;
 pub mod orcid;

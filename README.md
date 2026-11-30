@@ -65,7 +65,9 @@ It offers the values from the last run as defaults. For Hetzner Object
 Storage, the endpoint is `<location>.your-objectstorage.com`; setup then
 suggests the location as the region (e.g. `fsn1`) and `path` as the URL style.
 For unattended runs, pass the secrets as `HAZINE_PG_PASSWORD`,
-`HAZINE_S3_KEY_ID` and `HAZINE_S3_SECRET` in the environment. Flags work too,
+`HAZINE_S3_KEY_ID` and `HAZINE_S3_SECRET` (and the optional
+`MAXMIND_LICENSE_KEY`, for [GeoLite2](#geonames-and-geolite2)) in the
+environment. Flags work too,
 but other users can see them in the process list.
 
 ```sh
@@ -369,6 +371,68 @@ WHERE n.record_id NOT IN (
   WHERE version = (SELECT max(version) FROM retractionwatch.releases
                    WHERE version < (SELECT version FROM retractionwatch.release)));
 ```
+
+## GeoNames and GeoLite2
+
+hazine can import the [GeoNames](https://www.geonames.org) populated places
+(CC BY 4.0): `cities500.zip` (every place of at least 500 people, about
+240,000), `admin1CodesASCII.txt` (states and provinces) and
+`countryInfo.txt`, read with commonmeta's GeoNames parsers. With a
+[MaxMind license key](https://www.maxmind.com/en/accounts/current/license-key)
+it adds MaxMind's GeoLite2 City data, whose locations are GeoNames places and
+whose blocks map IPv4 and IPv6 networks to them. On the server, as root:
+
+```sh
+sudo MAXMIND_LICENSE_KEY=<key> hazine setup     # optional; once, kept on reruns
+sudo hazine geonames import --dry-run           # the version and the files found
+sudo hazine geonames import                     # or --dir /path/to/the/files
+sudo hazine geonames setup                      # point the geonames views at it
+```
+
+GeoNames publishes daily without releases, so a version is the dump's date:
+the latest modification of a place in it, e.g. `2026_11_30`. `import` uses
+the files in commonmeta's cache (root's `~/.cache/commonmeta/geonames`, and
+under sudo the invoking user's) when they were downloaded this calendar
+month, or downloads them there (`--refresh` downloads them again). The key
+comes from `MAXMIND_LICENSE_KEY` in the environment or in `hazine.env`;
+MaxMind's newest `GeoLite2-City-CSV_<date>.zip` is reused from the same
+cache when its SHA-256 matches, or downloaded there. With `--dir`, the newest
+such archive in that directory is used, and no key is needed. The originals
+and the Parquet files go into the lake's bucket:
+
+```
+s3://<bucket>/sources/geonames/2026_11_30/cities500.zip
+s3://<bucket>/sources/geonames/2026_11_30/places.parquet
+s3://<bucket>/sources/geonames/2026_11_30/GeoLite2-City-CSV_20261127.zip
+s3://<bucket>/sources/geonames/2026_11_30/geolite2_city_blocks.parquet
+```
+
+The import creates the schema `geonames_<version>` with the tables `places`
+(with the names of its admin1 area, country and continent), `admin1`,
+`countries` and `release` (the dump date, the GeoLite2 date, counts, file
+paths), plus `geolite2_city_locations` and `geolite2_city_blocks` (with an
+`ip_version` column) when there's a key. All of them are created in one
+transaction. A version that's already imported is skipped; `--force` imports
+it again, e.g. to add GeoLite2 after setting a key. `--output <dir>` writes
+the Parquet files to a local directory instead. `setup` points the views in
+`geonames` at a version, and creates `geonames.releases` and
+`geonames.history` over every imported version.
+
+```sql
+FROM geonames.release;
+-- ROR's locations that cities500 lacks
+SELECT count(DISTINCT l.geonames_id)
+FROM ror.organizations, unnest(locations) AS u(l)
+WHERE l.geonames_id NOT IN (SELECT id FROM geonames.places);
+-- the GeoNames place of an IP address (INSTALL inet; LOAD inet;)
+SELECT p.name, p.admin1_name, p.country_name, b.network
+FROM geonames.geolite2_city_blocks AS b JOIN geonames.places AS p ON p.id = b.geoname_id
+WHERE b.ip_version = 4 AND '134.76.10.46'::INET <<= b.network::INET;
+```
+
+GeoLite2 is under MaxMind's
+[GeoLite2 End User License Agreement](https://www.maxmind.com/en/geolite2/eula):
+keep it in the private bucket, and credit MaxMind wherever its data is shown.
 
 ## Configuration
 

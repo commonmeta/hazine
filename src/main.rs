@@ -70,6 +70,10 @@ enum Command {
     /// query them (on the server, as root).
     #[command(subcommand)]
     Comet(CometCommand),
+    /// Import the GeoNames populated places into the lake, and query them
+    /// (on the server, as root).
+    #[command(subcommand)]
+    Geonames(GeonamesCommand),
     /// Import the Retraction Watch database into the lake once a month, and
     /// query it (on the server, as root).
     #[command(subcommand)]
@@ -212,6 +216,56 @@ enum RetractionwatchCommand {
     /// version.
     Setup {
         /// The version, e.g. 2026_11_27 [default: the newest imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum GeonamesCommand {
+    /// Import the GeoNames dump (cities500.zip, admin1CodesASCII.txt,
+    /// countryInfo.txt) into the lake, as schema geonames_<date>, e.g.
+    /// geonames_2026_11_30.
+    ///
+    /// GeoNames has no releases: the version is the dump's date, the latest
+    /// modification of a place in it. The files are taken from commonmeta's
+    /// cache (root's, and the sudo user's ~/.cache/commonmeta/geonames) when
+    /// downloaded this calendar month, or downloaded there. Each is converted to
+    /// Parquet; the files and the Parquet files are stored in the lake's
+    /// bucket, under sources/geonames/<version>/. A version already imported
+    /// is skipped.
+    Import {
+        /// A directory with the three files [default: commonmeta's cache].
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+
+        /// Download the files again, though the cache has fresh ones.
+        #[arg(long, conflicts_with = "dir")]
+        refresh: bool,
+
+        /// Import again, though this version is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Only write the Parquet files to this directory; no lake, no root,
+        /// any OS.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["force", "dry_run"])]
+        output: Option<PathBuf>,
+
+        /// Show the version, the files found and what would be imported;
+        /// change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the geonames schema (geonames.places, .admin1,
+    /// .countries, .release; .releases and .history over every version) at
+    /// an imported version.
+    Setup {
+        /// The version, e.g. 2026_11_30 [default: the newest imported].
         #[arg(long)]
         release: Option<String>,
 
@@ -517,6 +571,12 @@ struct SetupArgs {
     )]
     s3_secret: Option<String>,
 
+    /// A MaxMind license key, with which hazine geonames import adds the
+    /// GeoLite2 City data (IP networks and their GeoNames places). Optional;
+    /// kept from the existing env file if not given.
+    #[arg(long, env = "MAXMIND_LICENSE_KEY", hide_env_values = true)]
+    maxmind_license_key: Option<String>,
+
     /// The DuckDB CLI release to install (2.0 or later).
     #[arg(long, env = "HAZINE_DUCKDB_VERSION", default_value = "2.0.1")]
     duckdb_version: String,
@@ -638,6 +698,7 @@ impl SetupArgs {
             pg_password: self.pg_password,
             s3_key_id: self.s3_key_id,
             s3_secret: self.s3_secret,
+            maxmind_license_key: self.maxmind_license_key,
             duckdb_version: self.duckdb_version,
             quack_addr: self.quack_addr,
             threads: self.threads,
@@ -877,6 +938,40 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine comet panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Geonames(command) => {
+            // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
+            // the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || match command {
+                GeonamesCommand::Import {
+                    dir,
+                    refresh,
+                    force,
+                    output,
+                    dry_run,
+                } => hazine::geonames::import(hazine::geonames::ImportOptions {
+                    dir,
+                    refresh,
+                    force,
+                    output,
+                    dry_run,
+                }),
+                GeonamesCommand::Setup { release, dry_run } => {
+                    hazine::geonames::setup(hazine::geonames::SetupOptions { release, dry_run })
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine geonames failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine geonames panicked");
                     ExitCode::FAILURE
                 }
             }

@@ -63,6 +63,19 @@ pub(crate) fn next_month(days: i64) -> i64 {
     }
 }
 
+/// How long ago the current calendar month (UTC) began: a cache entry older
+/// than this is from an earlier month. Monthly updates use it as the
+/// cache's age limit, which a fixed 30 days isn't (February has 28).
+pub(crate) fn since_month_start() -> std::time::Duration {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let days = (now.as_secs() / 86_400) as i64;
+    let (year, month) = month_of(days);
+    let start = days_from_civil(year, month, 1) as u64 * 86_400;
+    std::time::Duration::from_secs(now.as_secs().saturating_sub(start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +103,6 @@ mod tests {
             format(next_month(parse("2026_12_31").unwrap()), '_'),
             "2027_01_01"
         );
+        assert!(since_month_start() < std::time::Duration::from_secs(31 * 86_400));
     }
 }

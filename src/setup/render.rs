@@ -97,6 +97,8 @@ pub struct Secrets {
     pub pg_password: String,
     pub s3_key_id: String,
     pub s3_secret: String,
+    /// Optional: empty without a MaxMind account.
+    pub maxmind_license_key: String,
 }
 
 impl std::fmt::Debug for Secrets {
@@ -106,11 +108,12 @@ impl std::fmt::Debug for Secrets {
 }
 
 /// The names of the env file's secrets, as hazine serve sees them.
-pub const SECRET_ENVS: [&str; 4] = [
+pub const SECRET_ENVS: [&str; 5] = [
     "QUACK_TOKEN",
     "PGPASSWORD",
     "HAZINE_S3_KEY_ID",
     "HAZINE_S3_SECRET",
+    "MAXMIND_LICENSE_KEY",
 ];
 
 /// The main database hazine serve opens: the DuckLake catalog in the Postgres
@@ -357,6 +360,10 @@ pub fn env_file(
             ("s3_url_style", storage.url_style.as_str()),
             ("s3_key_id", &env_value("S3 key id", &secrets.s3_key_id)?),
             ("s3_secret", &env_value("S3 secret", &secrets.s3_secret)?),
+            (
+                "maxmind_license_key",
+                &env_value("MaxMind license key", &secrets.maxmind_license_key)?,
+            ),
         ],
     ))
 }
@@ -404,6 +411,7 @@ mod tests {
             pg_password: "p@ss$word\"".into(),
             s3_key_id: "AKID".into(),
             s3_secret: "s3/secret+key".into(),
+            maxmind_license_key: "mm_key_test".into(),
         }
     }
 
@@ -532,6 +540,7 @@ mod tests {
             ("HAZINE_S3_URL_STYLE", "path"),
             ("HAZINE_S3_KEY_ID", "AKID"),
             ("HAZINE_S3_SECRET", "s3/secret+key"),
+            ("MAXMIND_LICENSE_KEY", "mm_key_test"),
         ] {
             assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
         }
