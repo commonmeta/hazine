@@ -46,7 +46,11 @@ menu:
         icon: mastodon
 
 params:
+  # Every page full width, so that the sidebar lines up with the logo on all
+  # of them: the notebooks' pages need it for their charts, and the text of
+  # the others keeps Hextra's content width.
   navbar:
+    width: full
     displayTitle: true
     displayLogo: true
     # The boat of the Cool Britannia illustrations, cropped to its shape
@@ -57,11 +61,12 @@ params:
       height: 24
       width: 44
   page:
-    width: normal
+    width: full
   theme:
     default: system
     displayToggle: true
   footer:
+    width: full
     displayCopyright: true
     displayPoweredBy: false
   displayUpdatedDate: true

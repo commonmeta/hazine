@@ -26,3 +26,9 @@
 .hazine-sidebar-list > li.hazine-notebook-links {
   margin-top: auto;
 }
+
+/* A notebook's page: the notebook takes all the width there is, rather than
+   Hextra's content width (72rem), which suits text. */
+main#content:has(iframe.hazine-notebook) {
+  max-width: none;
+}
