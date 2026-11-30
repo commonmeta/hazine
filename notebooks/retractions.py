@@ -41,7 +41,7 @@ def _(mo):
 def _(con, mo, since):
     per_year = mo.sql(
         f"""
-        SELECT year(retraction_date) AS year, nature, count(*) AS notices
+        SELECT year(retraction_date)::VARCHAR AS year, nature, count(*) AS notices
         FROM retractionwatch.notices
         WHERE year(retraction_date) BETWEEN {since.value} AND year(current_date)
         GROUP BY ALL
@@ -85,7 +85,8 @@ def _(mo):
 
 @app.cell
 def _(mo, per_year, pl):
-    # The years with retractions, the one with the most first picked.
+    # The years with retractions, the one with the most first picked. (Years
+    # are text, so that tables don't show them as 2.023.)
     retraction_years = per_year.filter(pl.col("nature") == "Retraction").sort(
         "notices", descending=True
     )
