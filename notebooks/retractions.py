@@ -1,7 +1,7 @@
 import marimo
 
 __generated_with = "0.26.0"
-app = marimo.App(width="medium")
+app = marimo.App(width="full")
 
 
 @app.cell(hide_code=True)
@@ -72,7 +72,7 @@ def _(alt, per_year):
             color=alt.Color("nature:N", title=None),
             tooltip=["year", "nature", "notices"],
         )
-        .properties(title="Notices per year", width=640)
+        .properties(title="Notices per year", width="container")
     )
     return
 
@@ -144,7 +144,7 @@ def _(alt, by_publisher, mo, year):
         .properties(
             title=f"Retractions in {year.value}: the top 15 of "
             f"{by_publisher.height} publishers",
-            width=640,
+            width="container",
         )
     )
     mo.vstack(
@@ -186,7 +186,7 @@ def _(alt, reasons):
             y=alt.Y("reason:N", sort="-x", title=None),
             tooltip=["reason", "notices"],
         )
-        .properties(title="The most common reasons for a retraction", width=640)
+        .properties(title="The most common reasons for a retraction", width="container")
     )
     return
 
@@ -252,7 +252,9 @@ def _(alt, largest, pl, year, year_reasons):
             ),
             tooltip=["reason", "publishers", "retractions", "percent"],
         )
-        .properties(title=f"Reasons for the retractions of {year.value}", width=640)
+        .properties(
+            title=f"Reasons for the retractions of {year.value}", width="container"
+        )
     )
     return
 

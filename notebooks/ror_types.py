@@ -1,7 +1,7 @@
 import marimo
 
 __generated_with = "0.26.0"
-app = marimo.App(width="medium")
+app = marimo.App(width="full")
 
 
 @app.cell(hide_code=True)
@@ -54,7 +54,7 @@ def _(alt, by_type):
             color=alt.Color("type:N", sort="-y"),
             tooltip=["version", "type", "organizations"],
         )
-        .properties(title="ROR organizations by type over time", width=640)
+        .properties(title="ROR organizations by type over time", width="container")
     )
     over_time
     return
@@ -84,7 +84,7 @@ def _(alt, by_type, version):
             y=alt.Y("type:N", sort="-x", title=None),
             tooltip=["type", "organizations"],
         )
-        .properties(title=f"ROR {version.value}", width=640)
+        .properties(title=f"ROR {version.value}", width="container")
     )
     in_version
     return
@@ -156,7 +156,7 @@ def _(alt, by_type_in_country, country):
         )
         .properties(
             title=f"ROR organizations in {country.selected_key} by type over time",
-            width=640,
+            width="container",
         )
     )
     return
