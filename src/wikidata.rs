@@ -21,7 +21,6 @@
 //! views over every imported version.
 
 use std::collections::BTreeMap;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -145,20 +144,57 @@ struct Fetched {
 }
 
 /// A CSV from Wikidata: the header `item,id` and at least one row.
-fn check_csv(path: &Path) -> Result<(), Error> {
-    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
-    let mut header = String::new();
-    reader.read_line(&mut header)?;
-    let mut first = String::new();
-    reader.read_line(&mut first)?;
-    if header.trim_end() != "item,id" || first.trim().is_empty() {
-        return Err(Error::Import(format!(
-            "{} is not Wikidata's answer of item,id rows (header {:?})",
-            path.display(),
-            header.trim_end()
-        )));
+fn check_csv(path: &Path) -> Result<usize, Error> {
+    let text = std::fs::read_to_string(path)?;
+    check_answer(&text).map_err(|reason| {
+        Error::Import(format!(
+            "{} is not a complete answer from Wikidata: {reason}; \
+             hazine wikidata import --refresh asks again",
+            path.display()
+        ))
+    })
+}
+
+/// How Wikidata's CSV names an item.
+const ENTITY: &str = "http://www.wikidata.org/entity/Q";
+
+/// Whether a CSV answer is complete: the header `item,id`, rows of an item
+/// and an id, and a line break at the end. The query service sometimes ends
+/// a long answer early, mid-row, and closes the connection as if it were
+/// done. Returns the number of rows.
+fn check_answer(text: &str) -> Result<usize, String> {
+    let mut lines = text.split('\n');
+    let header = lines.next().unwrap_or_default().trim_end_matches('\r');
+    if header != "item,id" {
+        return Err(format!("its header is {header:?}, not item,id"));
     }
-    Ok(())
+    if !text.ends_with('\n') {
+        return Err(format!(
+            "it stops mid-row after {} bytes: the answer was cut short",
+            text.len()
+        ));
+    }
+    let mut rows = 0;
+    for (index, line) in lines.enumerate() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let row = line
+            .strip_prefix(ENTITY)
+            .and_then(|rest| rest.split_once(','))
+            .filter(|(q, id)| {
+                !q.is_empty() && q.bytes().all(|b| b.is_ascii_digit()) && !id.trim().is_empty()
+            });
+        if row.is_none() {
+            return Err(format!("line {} is {line:?}", index + 2));
+        }
+        rows += 1;
+    }
+    if rows == 0 {
+        return Err("it has no rows".into());
+    }
+    Ok(rows)
 }
 
 fn local(scheme: &'static str, path: PathBuf) -> Result<Local, Error> {
@@ -192,6 +228,15 @@ fn complete_in(dir: &Path, ttl: Option<Duration>) -> Result<Option<Vec<Local>>, 
             .duration_since(found.modified)
             .unwrap_or_default();
         if ttl.is_some_and(|ttl| age > ttl) {
+            return Ok(None);
+        }
+        // A cached answer that was cut short is asked for again. (Files
+        // given with --dir are checked by the import, which says what's
+        // wrong.)
+        if ttl.is_some()
+            && let Err(error) = check_csv(&found.path)
+        {
+            tracing::warn!(%error, "asking Wikidata again");
             return Ok(None);
         }
         files.push(found);
@@ -234,24 +279,32 @@ fn fetch(scheme: &str, property: &str, filter: &str, path: &Path) -> Result<(), 
             .and_then(|response| response.error_for_status())
             .and_then(|response| response.bytes())
     };
-    // The query service drops a request now and then: retry, waiting longer
-    // each time.
+    // The query service drops a request now and then, or cuts an answer
+    // short: retry, waiting longer each time.
     let mut waits = RETRY_WAITS.iter();
     let body = loop {
-        match ask() {
-            Ok(body) => break body,
-            Err(error) => match waits.next() {
-                Some(wait) => {
-                    tracing::warn!(scheme, error = %failed(&error), seconds = wait, "retrying");
-                    std::thread::sleep(Duration::from_secs(*wait));
+        let error = match ask() {
+            Ok(body) => match check_answer(&String::from_utf8_lossy(&body)) {
+                Ok(rows) => {
+                    tracing::info!(scheme, rows, "Wikidata answered");
+                    break body;
                 }
-                None => return Err(failed(&error)),
+                Err(reason) => Error::Import(format!(
+                    "asking Wikidata for {scheme} ({property}): an incomplete answer, {reason}"
+                )),
             },
+            Err(error) => failed(&error),
+        };
+        match waits.next() {
+            Some(wait) => {
+                tracing::warn!(scheme, %error, seconds = wait, "retrying");
+                std::thread::sleep(Duration::from_secs(*wait));
+            }
+            None => return Err(error),
         }
     };
     let partial = path.with_extension("csv.part");
     std::fs::write(&partial, &body)?;
-    check_csv(&partial)?;
     std::fs::rename(&partial, path)?;
     Ok(())
 }
@@ -321,6 +374,7 @@ fn convert_sql(csvs: &[(&str, PathBuf)], identifiers: &str, organizations: &str)
             format!(
                 "SELECT regexp_extract(item, 'Q[0-9]+$') AS wikidata, '{scheme}' AS scheme, \
                  {} AS id\n    FROM read_csv('{}', header = true, all_varchar = true, \
+                 delim = ',', quote = '\"', escape = '\"', \
                  columns = {{'item': 'VARCHAR', 'id': 'VARCHAR'}})",
                 normalize(scheme),
                 sql_str(&path.display().to_string())
@@ -721,6 +775,55 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn answers_cut_short_are_refused() {
+        let good = "item,id\r\nhttp://www.wikidata.org/entity/Q1,52995\r\n\
+                    http://www.wikidata.org/entity/Q15909358,53016\r\n";
+        assert_eq!(check_answer(good), Ok(2));
+        assert_eq!(
+            check_answer("item,id\nhttp://www.wikidata.org/entity/Q1,x\n"),
+            Ok(1)
+        );
+        // As on hermione: 1 MiB, then nothing, in the middle of a row.
+        let cut = "item,id\r\nhttp://www.wikidata.org/entity/Q1,52995\r\nhttp://www.wikidata.org/entity/Q";
+        assert!(check_answer(cut).unwrap_err().contains("cut short"));
+        let row = "item,id\nhttp://www.wikidata.org/entity/Q\n184\n";
+        assert!(check_answer(row).unwrap_err().starts_with("line 2 is"));
+        assert!(check_answer("item,id\n").is_err(), "no rows");
+        assert!(check_answer("error\n").is_err(), "not CSV");
+        assert!(
+            check_answer("item,id\nhttp://www.wikidata.org/entity/Q1,\n").is_err(),
+            "no id"
+        );
+    }
+
+    #[test]
+    fn a_cached_answer_cut_short_is_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        write_csvs(dir.path());
+        let ttl = Some(Duration::from_secs(3600));
+        assert!(complete_in(dir.path(), ttl).unwrap().is_some());
+        std::fs::write(
+            dir.path().join(file_name("ringgold")),
+            "item,id\nhttp://www.wikidata.org/entity/Q",
+        )
+        .unwrap();
+        assert!(complete_in(dir.path(), ttl).unwrap().is_none(), "cache");
+        let error = find_files(Some(dir.path()), false, false, Default::default())
+            .unwrap()
+            .map(|found| {
+                found
+                    .files
+                    .iter()
+                    .map(|f| check_csv(&f.path))
+                    .collect::<Result<Vec<_>, _>>()
+            });
+        assert!(
+            matches!(error, Some(Err(_))),
+            "--dir: the import says what's wrong"
+        );
     }
 
     #[test]
