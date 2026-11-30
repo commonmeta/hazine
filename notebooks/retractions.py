@@ -38,7 +38,7 @@ def _(mo):
 
 
 @app.cell
-def _(con, mo, since):
+def _(con, mo, pl, since):
     per_year = mo.sql(
         f"""
         SELECT year(retraction_date)::VARCHAR AS year, nature, count(*) AS notices
@@ -48,6 +48,15 @@ def _(con, mo, since):
         ORDER BY year
         """,
         engine=con,
+        output=False,
+    )
+    # The chart below has them by year; this table, the totals since then.
+    mo.ui.table(
+        per_year.group_by("nature")
+        .agg(pl.col("notices").sum())
+        .sort("notices", descending=True),
+        selection=None,
+        label=f"Notices since {since.value}",
     )
     return (per_year,)
 
