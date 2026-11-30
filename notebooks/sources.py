@@ -37,6 +37,8 @@ def _(con, duckdb, mo, pl):
         "orcid",
         "openalex",
         "comet",
+        "crossref",
+        "datacite",
         "wikidata",
         "geonames",
         "pubmed",
@@ -52,6 +54,8 @@ def _(con, duckdb, mo, pl):
         "orcid": "records",
         "openalex": "works",
         "comet": "records",
+        "crossref": "journals",
+        "datacite": "clients",
         "wikidata": "identifiers",
         "geonames": "places",
         "pubmed": "articles",
@@ -83,9 +87,10 @@ def _(con, duckdb, mo, pl):
             imported,
             mo.md(
                 "Records: in the newest version (ROR organizations, ORCID "
-                "records, OpenAlex works, COMET records, Wikidata identifiers, "
-                "GeoNames places, PubMed Central articles, Retraction Watch "
-                f"notices). Not imported yet: {', '.join(missing) or 'none'}."
+                "records, OpenAlex works, COMET records, Crossref journals, "
+                "DataCite clients, Wikidata identifiers, GeoNames places, PubMed "
+                "Central articles, Retraction Watch notices). Not imported yet: "
+                f"{', '.join(missing) or 'none'}."
             ),
         ]
     )

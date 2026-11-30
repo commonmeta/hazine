@@ -123,6 +123,27 @@ impl Bucket {
         }
     }
 
+    /// The size of the object at `key`, and the day (days since 1970-01-01,
+    /// UTC) it was last written; none if there is none.
+    pub(crate) fn stat(&self, key: &str) -> Result<Option<(u64, i64)>, Error> {
+        match self.runtime.block_on(self.store.head(&Key::from(key))) {
+            Ok(meta) => Ok(Some((
+                meta.size,
+                meta.last_modified.timestamp().div_euclid(86_400),
+            ))),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(s3_error(error)),
+        }
+    }
+
+    /// Copy the object at `from` to `to`, in the bucket (the server copies
+    /// it; up to 5 GB).
+    pub(crate) fn copy(&self, from: &str, to: &str) -> Result<(), Error> {
+        self.runtime
+            .block_on(self.store.copy(&Key::from(from), &Key::from(to)))
+            .map_err(s3_error)
+    }
+
     /// Delete every object under `prefix` (a "directory", e.g.
     /// `sources/pubmed/2026_11_29`); returns how many and their bytes.
     pub(crate) fn delete_prefix(&self, prefix: &str) -> Result<(usize, u64), Error> {

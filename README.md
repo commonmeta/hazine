@@ -470,6 +470,55 @@ SELECT a.pmcid, n.nature, n.retraction_date
 FROM retractionwatch.notices AS n JOIN pubmed.articles AS a ON a.doi = n.original_paper_doi;
 ```
 
+## Crossref journals and DataCite clients
+
+hazine can register two registries of containers as
+[commonmeta](https://github.com/front-matter/commonmeta-rs) prepares them:
+Crossref's journals (every Crossref record of type `journal`) and
+DataCite's clients (the repositories that register DOIs, about 4,600).
+commonmeta fetches each once a month (`commonmeta import --from crossref
+--journals`, `commonmeta import --from datacite --clients`) and keeps two
+files in the lake's bucket, replaced on each fetch: the records as the API
+sent them, and one row per container in flat columns, the same for both
+(title, type, publisher, ISSNs, DOI, identifiers):
+
+```
+s3://<bucket>/sources/crossref/journals.json
+s3://<bucket>/sources/crossref/journals.parquet
+s3://<bucket>/sources/datacite/clients.json
+s3://<bucket>/sources/datacite/clients.parquet
+```
+
+On the server, as root, once commonmeta has written them:
+
+```sh
+sudo hazine crossref import --dry-run   # the version found
+sudo hazine crossref import
+sudo hazine crossref setup              # point the crossref views at it
+sudo hazine datacite import             # the same for DataCite's clients
+sudo hazine datacite setup
+```
+
+A version is the day commonmeta last wrote the Parquet file, e.g.
+`2026_12_01`. `import` copies both files, unchanged, to
+`sources/<source>/<version>/` (the Parquet under a new name each import,
+e.g. `journals-20261203T030000Z.parquet`), and registers the copy of the
+Parquet file as the table `journals` (or `clients`) of the schema
+`crossref_<version>` (or `datacite_<version>`), with `release` (the
+modification date, counts, file paths), in one transaction. It registers a
+copy, not commonmeta's file: DuckLake owns a file it registers, and
+commonmeta replaces its own. A version that's already imported is skipped
+(`--force` imports it again). `setup` points the views in `crossref` (or
+`datacite`) at a version, and creates `releases` and `history` views over
+every imported version.
+
+```sql
+FROM crossref.release;
+SELECT title, publisher, issns FROM crossref.journals
+WHERE list_contains(issns, '0028-0836');
+SELECT id, title, type FROM datacite.clients WHERE type = 'Repository' LIMIT 5;
+```
+
 ## Retraction Watch
 
 hazine can import the [Retraction Watch](https://retractionwatch.com)
@@ -598,7 +647,7 @@ source after the other:
 | Timer | When | Sources (`all`) |
 |-------|------|-----------------|
 | `hazine-update-daily.timer` | every day at 04:00 | `retractionwatch`, `pubmed` |
-| `hazine-update-monthly.timer` | the 3rd of every month at 03:00 | `ror`, `geonames`, `wikidata`, `comet`, `openalex` |
+| `hazine-update-monthly.timer` | the 3rd of every month at 03:00 | `ror`, `geonames`, `wikidata`, `comet`, `crossref`, `datacite`, `openalex` |
 
 Both start up to 15 minutes late on purpose, and run at the next boot when
 the host was off at the time. They take turns (a lock): a daily update waits
@@ -610,6 +659,7 @@ server's priority, which keeps serving.
 | `ror` | imports the newest release, if it isn't imported yet |
 | `openalex` | imports the newest snapshot, if it isn't imported yet (currently quarterly) |
 | `comet` | imports the newest data commit, if it isn't imported yet |
+| `crossref`, `datacite` | registers the journals (clients) commonmeta wrote last, if they aren't imported yet (none written yet: a warning) |
 | `wikidata` | asks Wikidata again for a snapshot of the day or month |
 | `geonames` | takes the dump of the day or month (and GeoLite2, with a MaxMind key) |
 | `retractionwatch` | imports the newest commit's CSV (monthly: one per month) |
@@ -645,12 +695,13 @@ converted, unchanged, hazine doesn't copy it into the lake's data path: it
 creates the table and registers the file with DuckLake's
 `ducklake_add_data_files`. That is Retraction Watch's `notices`, PubMed's
 `articles`, Wikidata's `identifiers` and `organizations`, GeoNames'
-`admin1`, `countries` and GeoLite2 tables, and OpenAlex's tables (the copies
-of its files, as it publishes them). The other tables are built by SQL
-(ROR's `name`, ORCID without the XML, COMET's JSON, GeoNames' `places` with
-its names) and are copies. DuckLake owns a registered file: when its table
-is dropped and the snapshots that use it expire, DuckLake's cleanup deletes
-it. So each import names its Parquet anew, e.g.
+`admin1`, `countries` and GeoLite2 tables, Crossref's `journals` and
+DataCite's `clients` (copies of commonmeta's files), and OpenAlex's tables
+(the copies of its files, as it publishes them). The other tables are built
+by SQL (ROR's `name`, ORCID without the XML, COMET's JSON, GeoNames'
+`places` with its names) and are copies. DuckLake owns a registered file:
+when its table is dropped and the snapshots that use it expire, DuckLake's
+cleanup deletes it. So each import names its Parquet anew, e.g.
 `articles-20261130T040312Z.parquet`, and a re-import (`--force`) never
 reuses a file an earlier table had. The original download stays beside it.
 

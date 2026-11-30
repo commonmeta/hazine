@@ -21,6 +21,7 @@
 
 mod cache;
 pub mod comet;
+pub mod containers;
 mod day;
 pub mod error;
 mod geolite2;

@@ -93,6 +93,15 @@ enum Command {
     /// query them (on the server, as root).
     #[command(subcommand)]
     Pubmed(PubmedCommand),
+    /// Register Crossref's journals, as commonmeta prepares them in the
+    /// lake's bucket, in the lake, and query them (on the server, as root).
+    #[command(subcommand)]
+    Crossref(ContainersCommand),
+    /// Register DataCite's clients (the repositories that register DOIs),
+    /// as commonmeta prepares them in the lake's bucket, in the lake, and
+    /// query them (on the server, as root).
+    #[command(subcommand)]
+    Datacite(ContainersCommand),
     /// Import Wikidata's organization identifiers (ROR, Ringgold, OpenAlex)
     /// into the lake, and query them (on the server, as root).
     #[command(subcommand)]
@@ -102,7 +111,9 @@ enum Command {
     /// hazine-update-monthly.timer run.
     ///
     /// Sources with releases (ror, comet, openalex) are imported only when
-    /// they have a release newer than the one imported; the others
+    /// they have a release newer than the one imported, and Crossref's
+    /// journals and DataCite's clients only when commonmeta has written
+    /// them anew; the others
     /// (geonames, retractionwatch, pubmed, wikidata) have no releases, and a
     /// new snapshot is taken, once per day or month (--every). ORCID
     /// publishes yearly and is left out: use hazine orcid import. A failing
@@ -114,10 +125,10 @@ enum Command {
         every: String,
 
         /// Comma-separated: ror, geonames, wikidata, retractionwatch, pubmed,
-        /// comet, openalex, or all [default: HAZINE_DAILY_SOURCES or
+        /// comet, crossref, datacite, openalex, or all [default: HAZINE_DAILY_SOURCES or
         /// HAZINE_MONTHLY_SOURCES (from hazine.env), else all: retractionwatch
-        /// and pubmed daily; ror, geonames, wikidata, comet and openalex
-        /// monthly].
+        /// and pubmed daily; ror, geonames, wikidata, comet, crossref, datacite and
+        /// openalex monthly].
         #[arg(long)]
         sources: Option<String>,
 
@@ -336,6 +347,42 @@ enum PubmedCommand {
     /// .releases and .history over every version) at an imported version.
     Setup {
         /// The version, e.g. 2026_11_29 [default: the newest imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ContainersCommand {
+    /// Register the registry in the lake, as schema <source>_<date>, e.g.
+    /// crossref_2026_12_01 or datacite_2026_12_01.
+    ///
+    /// commonmeta (commonmeta import --from crossref --journals, or --from
+    /// datacite --clients) keeps it in the lake's bucket as
+    /// sources/<source>/<journals|clients>.parquet (one row per container)
+    /// and .json (the API's records), replaced monthly; a version is the
+    /// day it last wrote the Parquet file. Both are copied, unchanged, to
+    /// sources/<source>/<version>/, and the copy of the Parquet file is
+    /// registered as the table journals (or clients). A version already
+    /// imported is skipped.
+    Import {
+        /// Import again, though this version is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Show the version found; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the source's schema (crossref.journals or
+    /// datacite.clients, .release; .releases and .history over every
+    /// version) at an imported version.
+    Setup {
+        /// The version, e.g. 2026_12_01 [default: the newest imported].
         #[arg(long)]
         release: Option<String>,
 
@@ -900,7 +947,7 @@ struct SetupArgs {
     monthly_schedule: Option<String>,
 
     /// The sources updated monthly, comma-separated (see hazine update), or
-    /// all: ror, geonames, wikidata, comet, openalex [default: from the last
+    /// all: ror, geonames, wikidata, comet, crossref, datacite, openalex [default: from the last
     /// setup, else all].
     #[arg(long, value_name = "SOURCES", help_heading = "Updates")]
     monthly_sources: Option<String>,
@@ -1398,6 +1445,8 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Command::Crossref(command) => containers(&hazine::containers::CROSSREF, command).await,
+        Command::Datacite(command) => containers(&hazine::containers::DATACITE, command).await,
         Command::Retractionwatch(command) => {
             // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
             // the runtime from this thread.
@@ -1526,6 +1575,40 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+/// `hazine crossref` and `hazine datacite`.
+async fn containers(
+    registry: &'static hazine::containers::Registry,
+    command: ContainersCommand,
+) -> ExitCode {
+    // Blocking: the S3 client waits on the runtime from this thread.
+    let result = tokio::task::spawn_blocking(move || match command {
+        ContainersCommand::Import { force, dry_run } => hazine::containers::import(
+            registry,
+            hazine::containers::ImportOptions {
+                force,
+                missing_ok: false,
+                dry_run,
+            },
+        ),
+        ContainersCommand::Setup { release, dry_run } => hazine::containers::setup(
+            registry,
+            hazine::containers::SetupOptions { release, dry_run },
+        ),
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(error)) => {
+            tracing::error!(%error, source = registry.source, "hazine {} failed", registry.source);
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            tracing::error!(%error, "hazine {} panicked", registry.source);
+            ExitCode::FAILURE
+        }
     }
 }
 

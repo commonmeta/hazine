@@ -22,13 +22,15 @@ use crate::day;
 
 /// The sources, in the order they are updated: the small ones first, so
 /// that a long OpenAlex import doesn't hold them up.
-pub const SOURCES: [&str; 7] = [
+pub const SOURCES: [&str; 9] = [
     "ror",
     "geonames",
     "wikidata",
     "retractionwatch",
     "pubmed",
     "comet",
+    "crossref",
+    "datacite",
     "openalex",
 ];
 
@@ -64,7 +66,9 @@ impl Every {
     pub fn default_sources(self) -> &'static [&'static str] {
         match self {
             Every::Day => &["retractionwatch", "pubmed"],
-            Every::Month => &["ror", "geonames", "wikidata", "comet", "openalex"],
+            Every::Month => &[
+                "ror", "geonames", "wikidata", "comet", "crossref", "datacite", "openalex",
+            ],
         }
     }
 
@@ -131,6 +135,23 @@ fn update(source: &str, every: Every, dry_run: bool) -> Result<(), Error> {
         "retractionwatch" => import_then_setup!(retractionwatch, every: every),
         "pubmed" => import_then_setup!(pubmed),
         "comet" => import_then_setup!(comet),
+        // Until commonmeta has written a registry, there is nothing to
+        // import, nor to point the views at.
+        "crossref" | "datacite" => {
+            let registry = crate::containers::registry(source).expect("a registry");
+            crate::containers::import(
+                registry,
+                crate::containers::ImportOptions {
+                    missing_ok: true,
+                    dry_run,
+                    ..Default::default()
+                },
+            )?;
+            if !dry_run && crate::containers::any_imported(registry)? {
+                crate::containers::setup(registry, crate::containers::SetupOptions::default())?;
+            }
+            Ok(())
+        }
         "openalex" => import_then_setup!(openalex),
         other => Err(Error::InvalidSetting {
             name: "update sources",
@@ -209,7 +230,9 @@ mod tests {
     fn sources_are_checked_and_ordered() {
         assert_eq!(
             parse_sources("all", Every::Month).unwrap(),
-            ["ror", "geonames", "wikidata", "comet", "openalex"]
+            [
+                "ror", "geonames", "wikidata", "comet", "crossref", "datacite", "openalex"
+            ]
         );
         assert_eq!(
             parse_sources("", Every::Day).unwrap(),
@@ -219,7 +242,11 @@ mod tests {
             parse_sources("openalex, ROR,ror", Every::Day).unwrap(),
             ["ror", "openalex"]
         );
-        assert!(parse_sources("ror,crossref", Every::Month).is_err());
+        assert_eq!(
+            parse_sources("crossref,ror", Every::Month).unwrap(),
+            ["ror", "crossref"]
+        );
+        assert!(parse_sources("ror,figshare", Every::Month).is_err());
         assert!(parse_sources("orcid", Every::Month).is_err());
         assert_eq!(Every::parse("Daily").unwrap(), Every::Day);
         assert!(Every::parse("weekly").is_err());
