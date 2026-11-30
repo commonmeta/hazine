@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 pub use render::{Catalog, Resources, Secrets, SslMode, Storage, UrlStyle};
 
 use crate::tempdir::TempDir;
+use crate::update::Every;
 use crate::{Error, token};
 
 /// The service account DuckDB runs as.
@@ -32,6 +33,9 @@ pub const HAZINE_BIN: &str = "/usr/local/bin/hazine";
 pub const DUCKDB_BIN: &str = "/usr/local/bin/duckdb";
 /// The systemd unit.
 pub const UNIT: &str = "/etc/systemd/system/hazine.service";
+
+/// Where the units of the updates (`hazine update`, and their timers) go.
+const SYSTEMD: &str = "/etc/systemd/system";
 
 /// The extensions `init.sql` loads.
 const EXTENSIONS: &str = "INSTALL quack; INSTALL ducklake; INSTALL postgres; INSTALL httpfs;";
@@ -48,6 +52,10 @@ pub struct Options {
     pub s3_secret: Option<String>,
     /// Optional; kept from the existing env file if not given.
     pub maxmind_license_key: Option<String>,
+    /// When `hazine update` runs, daily and monthly, and which sources each
+    /// updates.
+    pub daily: render::Update,
+    pub monthly: render::Update,
     /// The DuckDB release to install, e.g. `2.0.1`.
     pub duckdb_version: String,
     pub quack_addr: SocketAddr,
@@ -85,8 +93,27 @@ pub fn run(options: Options) -> Result<(), Error> {
         &options.catalog,
         &options.storage,
         options.quack_addr,
+        &options.daily,
+        &options.monthly,
     )?;
     let unit_file = render::unit_file(&resources);
+    // Each update's service and timer.
+    let update_files: Vec<(PathBuf, String)> = [&options.daily, &options.monthly]
+        .into_iter()
+        .flat_map(|update| {
+            let unit = render::update_unit(update.every);
+            [
+                (
+                    Path::new(SYSTEMD).join(format!("{unit}.service")),
+                    render::update_service(update),
+                ),
+                (
+                    Path::new(SYSTEMD).join(format!("{unit}.timer")),
+                    render::update_timer(update),
+                ),
+            ]
+        })
+        .collect();
 
     if options.dry_run {
         let redacted = render::env_file(
@@ -104,15 +131,16 @@ pub fn run(options: Options) -> Result<(), Error> {
             &options.catalog,
             &options.storage,
             options.quack_addr,
+            &options.daily,
+            &options.monthly,
         )?;
-        print_plan(
-            &options,
-            &[
-                (Path::new(ETC).join("init.sql"), init_sql),
-                (env_path, redacted),
-                (PathBuf::from(UNIT), unit_file),
-            ],
-        );
+        let mut files = vec![
+            (Path::new(ETC).join("init.sql"), init_sql),
+            (env_path, redacted),
+            (PathBuf::from(UNIT), unit_file),
+        ];
+        files.extend(update_files);
+        print_plan(&options, &files);
         return Ok(());
     }
 
@@ -123,6 +151,11 @@ pub fn run(options: Options) -> Result<(), Error> {
     install_extensions(&account)?;
     // Before writing anything: a rerun with bad settings keeps the old files.
     check_lake(&account, &options.storage, &env_file)?;
+    for update in [&options.daily, &options.monthly] {
+        if let Some(schedule) = &update.schedule {
+            check_schedule(update, schedule)?;
+        }
+    }
 
     ensure_dir(Path::new(ETC), 0o750, 0, account.gid)?;
     changed |= write_file(
@@ -132,10 +165,33 @@ pub fn run(options: Options) -> Result<(), Error> {
         0,
         account.gid,
     )?;
-    changed |= write_file(&env_path, &env_file, 0o640, 0, account.gid)?;
+    // The server doesn't read the update settings (nor the MaxMind key):
+    // changing only those leaves it and its Quack sessions running.
+    let served_before = std::fs::read_to_string(&env_path)
+        .map(|old| served_env(&old))
+        .ok();
+    if write_file(&env_path, &env_file, 0o640, 0, account.gid)? {
+        changed |= served_before.as_deref() != Some(served_env(&env_file).as_str());
+    }
     changed |= write_file(Path::new(UNIT), &unit_file, 0o644, 0, 0)?;
+    // The updates run apart from the server: changing them restarts only
+    // their timers.
+    let mut timers_changed = Vec::new();
+    for pair in update_files.chunks(2) {
+        let mut changed = false;
+        for (path, content) in pair {
+            changed |= write_file(path, content, 0o644, 0, 0)?;
+        }
+        timers_changed.push(changed);
+    }
 
     command(Command::new("systemctl").arg("daemon-reload"))?;
+    for (update, changed) in [&options.daily, &options.monthly]
+        .into_iter()
+        .zip(timers_changed)
+    {
+        update_timer_state(update, options.start, changed)?;
+    }
     if options.start {
         // Unchanged: start it if it is not running, but keep a running one
         // (and its Quack sessions).
@@ -354,6 +410,61 @@ pub fn host(value: &str) -> Result<String, Error> {
     Ok(value.to_string())
 }
 
+/// The lines of `hazine.env` that `hazine serve` uses: all but the update
+/// settings and the MaxMind key, which only the imports read.
+fn served_env(content: &str) -> String {
+    content
+        .lines()
+        .filter(|line| {
+            !line.starts_with("HAZINE_DAILY_")
+                && !line.starts_with("HAZINE_MONTHLY_")
+                && !line.starts_with("MAXMIND_LICENSE_KEY=")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `schedule` is an `OnCalendar` expression systemd understands.
+fn check_schedule(update: &render::Update, schedule: &str) -> Result<(), Error> {
+    command(Command::new("systemd-analyze").args(["calendar", schedule]))
+        .map(|_| ())
+        .map_err(|error| Error::InvalidSetting {
+            name: match update.every {
+                Every::Day => "--daily-schedule",
+                Every::Month => "--monthly-schedule",
+            },
+            reason: format!("systemd doesn't take {schedule:?} as OnCalendar: {error}"),
+        })
+}
+
+/// Enable (and, when changed, restart) an update's timer, or disable it when
+/// those updates are off. Without `start` (`--no-start`), only say how.
+fn update_timer_state(update: &render::Update, start: bool, changed: bool) -> Result<(), Error> {
+    let timer = format!("{}.timer", render::update_unit(update.every));
+    let every = update.every.as_str();
+    match &update.schedule {
+        None => {
+            command(Command::new("systemctl").args(["disable", "--now", &timer]))?;
+            tracing::info!(%timer, "these updates are off");
+        }
+        Some(schedule) if start => {
+            command(Command::new("systemctl").args(["enable", "--now", &timer]))?;
+            if changed {
+                command(Command::new("systemctl").args(["restart", &timer]))?;
+            }
+            tracing::info!(
+                %timer,
+                %schedule,
+                sources = %update.sources,
+                "hazine update --every {every} runs then; see when with: \
+                 systemctl list-timers 'hazine-update-*'"
+            );
+        }
+        Some(_) => tracing::info!("enable these updates with: systemctl enable --now {timer}"),
+    }
+    Ok(())
+}
+
 /// Print what setup would do, and the files it would write.
 fn print_plan(options: &Options, files: &[(PathBuf, String)]) {
     let mut out = std::io::stdout().lock();
@@ -377,7 +488,21 @@ fn print_plan(options: &Options, files: &[(PathBuf, String)]) {
         } else {
             "systemctl daemon-reload".into()
         },
-    ];
+    ]
+    .into_iter()
+    .chain([&options.daily, &options.monthly].map(|update| {
+        let timer = format!("{}.timer", render::update_unit(update.every));
+        match &update.schedule {
+            Some(schedule) if options.start => format!(
+                "enable {timer}: hazine update --every {} ({}) at {schedule}",
+                update.every.as_str(),
+                update.sources
+            ),
+            Some(_) => format!("leave {timer} as it is (--no-start)"),
+            None => format!("disable {timer} (these updates are off)"),
+        }
+    }))
+    .collect::<Vec<_>>();
     // Writing the plan to stdout can only fail if stdout is gone, and then
     // there is no one to tell.
     let _ = writeln!(out, "hazine setup would:");
@@ -718,6 +843,14 @@ pub(crate) fn effective_uid() -> Result<u32, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_servers_settings_restart_it() {
+        let env = "QUACK_TOKEN='t'\nHAZINE_DAILY_SCHEDULE='off'\nMAXMIND_LICENSE_KEY=''\n";
+        let other = "QUACK_TOKEN='t'\nHAZINE_DAILY_SCHEDULE='Mon'\nHAZINE_MONTHLY_SOURCES='ror'\nMAXMIND_LICENSE_KEY='k'\n";
+        assert_eq!(served_env(env), served_env(other));
+        assert_ne!(served_env(env), served_env("QUACK_TOKEN='u'\n"));
+    }
 
     #[test]
     fn memory_comes_from_meminfo() {

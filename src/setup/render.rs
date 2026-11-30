@@ -6,11 +6,87 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use crate::Error;
+use crate::update::Every;
 
 const INIT_SQL: &str = include_str!("../../templates/init.sql");
 const SERVE_SQL: &str = include_str!("../../templates/serve.sql");
 const ENV_FILE: &str = include_str!("../../templates/hazine.env");
 const UNIT_FILE: &str = include_str!("../../templates/hazine.service");
+const UPDATE_SERVICE_FILE: &str = include_str!("../../templates/hazine-update.service");
+const UPDATE_TIMER_FILE: &str = include_str!("../../templates/hazine-update.timer");
+
+/// When `hazine update` runs, by default: every day at 04:00, and on the 3rd
+/// of every month at 03:00.
+pub const DAILY_SCHEDULE: &str = "*-*-* 04:00:00";
+pub const MONTHLY_SCHEDULE: &str = "*-*-03 03:00:00";
+
+/// The default schedule of updates that run `every` day or month.
+pub fn default_schedule(every: Every) -> &'static str {
+    match every {
+        Every::Day => DAILY_SCHEDULE,
+        Every::Month => MONTHLY_SCHEDULE,
+    }
+}
+
+/// The variables of `hazine.env` with the schedule and the sources of the
+/// updates that run `every` day or month.
+pub fn update_envs(every: Every) -> (&'static str, &'static str) {
+    match every {
+        Every::Day => ("HAZINE_DAILY_SCHEDULE", "HAZINE_DAILY_SOURCES"),
+        Every::Month => ("HAZINE_MONTHLY_SCHEDULE", "HAZINE_MONTHLY_SOURCES"),
+    }
+}
+
+/// The systemd units of the updates that run `every` day or month, without
+/// `.service` or `.timer`.
+pub fn update_unit(every: Every) -> &'static str {
+    match every {
+        Every::Day => "hazine-update-daily",
+        Every::Month => "hazine-update-monthly",
+    }
+}
+
+/// Imports of updated sources, daily or monthly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub every: Every,
+    /// A systemd `OnCalendar` expression; none when these updates are off.
+    pub schedule: Option<String>,
+    /// The sources, or `all`.
+    pub sources: String,
+}
+
+impl Update {
+    fn adverb(&self) -> &'static str {
+        match self.every {
+            Every::Day => "daily",
+            Every::Month => "monthly",
+        }
+    }
+}
+
+/// An update schedule: `off`, or a systemd `OnCalendar` expression (which
+/// setup checks with `systemd-analyze calendar` on the host).
+pub fn update_schedule(value: &str) -> Result<Option<String>, Error> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\'' | '"' | '%' | '\\'))
+    {
+        return Err(Error::InvalidSetting {
+            name: "update schedule",
+            reason: format!(
+                "{value:?} is not a systemd OnCalendar expression such as \
+                 {MONTHLY_SCHEDULE:?}, or off"
+            ),
+        });
+    }
+    Ok(Some(value.to_string()))
+}
 
 /// How Postgres connections negotiate TLS (libpq's `PGSSLMODE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -330,10 +406,23 @@ pub fn env_file(
     catalog: &Catalog,
     storage: &Storage,
     quack_addr: SocketAddr,
+    daily: &Update,
+    monthly: &Update,
 ) -> Result<String, Error> {
+    let schedule = |update: &Update| {
+        env_value(
+            "update schedule",
+            update.schedule.as_deref().unwrap_or("off"),
+        )
+    };
+    let sources = |update: &Update| env_value("update sources", &update.sources);
     Ok(fill(
         ENV_FILE,
         &[
+            ("daily_schedule", &schedule(daily)?),
+            ("daily_sources", &sources(daily)?),
+            ("monthly_schedule", &schedule(monthly)?),
+            ("monthly_sources", &sources(monthly)?),
             (
                 "quack_token",
                 &env_value("Quack token", &secrets.quack_token)?,
@@ -373,6 +462,38 @@ pub fn unit_file(resources: &Resources) -> String {
     fill(UNIT_FILE, &[("memory_max", &resources.memory_max)])
 }
 
+/// `hazine-update-daily.service` or `hazine-update-monthly.service`.
+pub fn update_service(update: &Update) -> String {
+    fill(
+        UPDATE_SERVICE_FILE,
+        &[
+            ("unit", update_unit(update.every)),
+            ("adverb", update.adverb()),
+            ("every", update.every.as_str()),
+        ],
+    )
+}
+
+/// `hazine-update-daily.timer` or `hazine-update-monthly.timer`, for the
+/// schedule (the default when the updates are off: the timer is then
+/// disabled, not removed).
+pub fn update_timer(update: &Update) -> String {
+    fill(
+        UPDATE_TIMER_FILE,
+        &[
+            ("unit", update_unit(update.every)),
+            ("adverb", update.adverb()),
+            (
+                "schedule",
+                update
+                    .schedule
+                    .as_deref()
+                    .unwrap_or(default_schedule(update.every)),
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +524,45 @@ mod tests {
             memory_limit: "25GB".into(),
             memory_max: "28G".into(),
         }
+    }
+
+    fn update(every: Every) -> Update {
+        Update {
+            every,
+            schedule: Some(default_schedule(every).into()),
+            sources: "all".into(),
+        }
+    }
+
+    #[test]
+    fn the_update_timer_takes_the_schedule() {
+        assert_eq!(update_schedule(" Off ").unwrap(), None);
+        assert_eq!(
+            update_schedule("Mon *-*-* 04:00").unwrap().as_deref(),
+            Some("Mon *-*-* 04:00")
+        );
+        for bad in ["", "daily'", "%H", "a\nb"] {
+            assert!(update_schedule(bad).is_err(), "{bad:?}");
+        }
+        let timer = update_timer(&update(Every::Month));
+        assert!(timer.contains("\nOnCalendar=*-*-03 03:00:00\n"), "{timer}");
+        assert!(timer.contains("\nPersistent=true\n"));
+        assert!(timer.contains("hazine-update-monthly.timer"));
+        assert!(!timer.contains("{{"));
+        let off = Update {
+            every: Every::Day,
+            schedule: None,
+            sources: "ror".into(),
+        };
+        assert!(update_timer(&off).contains("OnCalendar=*-*-* 04:00:00"));
+        let service = update_service(&update(Every::Day));
+        assert!(!service.contains("{{"), "{service}");
+        assert!(service.contains(
+            "\nExecStart=/usr/bin/flock /run/lock/hazine-update.lock \
+             /usr/local/bin/hazine update --every day\n"
+        ));
+        assert!(service.contains("\nEnvironmentFile=/etc/hazine/hazine.env\n"));
+        assert!(service.contains("\nTimeoutStartSec=infinity\n"));
     }
 
     fn secrets() -> Secrets {
@@ -520,7 +680,15 @@ mod tests {
     #[test]
     fn the_env_file_round_trips() {
         let addr = "127.0.0.1:1294".parse().unwrap();
-        let content = env_file(&secrets(), &catalog(), &storage(None), addr).unwrap();
+        let content = env_file(
+            &secrets(),
+            &catalog(),
+            &storage(None),
+            addr,
+            &update(Every::Day),
+            &update(Every::Month),
+        )
+        .unwrap();
         assert!(!content.contains("{{"), "{content}");
         let env = parse_env(&content);
         for (name, value) in [
@@ -541,6 +709,10 @@ mod tests {
             ("HAZINE_S3_KEY_ID", "AKID"),
             ("HAZINE_S3_SECRET", "s3/secret+key"),
             ("MAXMIND_LICENSE_KEY", "mm_key_test"),
+            ("HAZINE_DAILY_SCHEDULE", DAILY_SCHEDULE),
+            ("HAZINE_DAILY_SOURCES", "all"),
+            ("HAZINE_MONTHLY_SCHEDULE", MONTHLY_SCHEDULE),
+            ("HAZINE_MONTHLY_SOURCES", "all"),
         ] {
             assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
         }
@@ -556,7 +728,14 @@ mod tests {
             let mut secrets = secrets();
             secrets.pg_password = bad.into();
             assert!(matches!(
-                env_file(&secrets, &catalog(), &storage(None), addr),
+                env_file(
+                    &secrets,
+                    &catalog(),
+                    &storage(None),
+                    addr,
+                    &update(Every::Day),
+                    &update(Every::Month),
+                ),
                 Err(Error::InvalidSetting { .. })
             ));
         }

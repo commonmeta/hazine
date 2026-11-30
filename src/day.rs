@@ -76,6 +76,15 @@ pub(crate) fn since_month_start() -> std::time::Duration {
     std::time::Duration::from_secs(now.as_secs().saturating_sub(start))
 }
 
+/// How long ago the current day (UTC) began: a cache entry older than this
+/// is from an earlier day.
+pub(crate) fn since_day_start() -> std::time::Duration {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    std::time::Duration::from_secs(now.as_secs() % 86_400)
+}
+
 /// The day of an HTTP date, `Sun, 29 Nov 2026 10:03:36 GMT`.
 pub(crate) fn from_http_date(value: &str) -> Option<i64> {
     let mut fields = value.split_whitespace().skip(1);
@@ -133,5 +142,6 @@ mod tests {
             "2027_01_01"
         );
         assert!(since_month_start() < std::time::Duration::from_secs(31 * 86_400));
+        assert!(since_day_start() <= since_month_start());
     }
 }

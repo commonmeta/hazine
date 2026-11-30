@@ -8,6 +8,7 @@
 //! (`2026_11_27`), which GitLab's API reports with the file's SHA-256, and
 //! `import` makes one a month: it skips while that commit is less than
 //! in a later calendar month than the newest import (`--force` imports anyway).
+//! Daily updates (`hazine update --every day`) import every new commit.
 //!
 //! `import` uses the CSV in commonmeta's cache
 //! (`~/.cache/commonmeta/retractionwatch/retraction_watch.csv`, root's and
@@ -450,9 +451,15 @@ fn parse_catalog(output: &str) -> Vec<Version> {
 }
 
 /// Whether `version` is due: none is imported, or it is from a later
-/// calendar month than the newest import. Otherwise the day the next one is.
-fn due(newest: Option<Version>, version: Version) -> Result<(), Version> {
+/// calendar month than the newest import, or updates run daily. Otherwise
+/// the day the next one is.
+fn due(
+    newest: Option<Version>,
+    version: Version,
+    every: crate::update::Every,
+) -> Result<(), Version> {
     match newest {
+        _ if every == crate::update::Every::Day => Ok(()),
         Some(newest) if day::month_of(version.days) <= day::month_of(newest.days) => Err(Version {
             days: day::next_month(newest.days),
         }),
@@ -502,12 +509,16 @@ pub struct ImportOptions {
     /// Import, though the newest commit is from the newest import's calendar
     /// month, or is imported.
     pub force: bool,
+    /// How often updates run: monthly, one commit a month; daily, every new
+    /// commit.
+    pub every: crate::update::Every,
     /// Only write the Parquet file here; no lake.
     pub output: Option<PathBuf>,
     pub dry_run: bool,
 }
 
-/// Import the Retraction Watch database into the lake, once a month.
+/// Import the Retraction Watch database into the lake, once a month (or, for
+/// daily updates, each new commit).
 /// Blocking: call it in `spawn_blocking` (the S3 client needs the Tokio
 /// runtime around it).
 pub fn import(options: ImportOptions) -> Result<(), Error> {
@@ -560,7 +571,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         return Ok(());
     }
     if !options.force
-        && let Err(next) = due(imported.first().copied(), version)
+        && let Err(next) = due(imported.first().copied(), version, options.every)
     {
         tracing::info!(
             newest = %imported[0],
@@ -718,17 +729,41 @@ mod tests {
     #[test]
     fn imports_are_monthly() {
         let day = |s| Version::parse(s).unwrap();
-        assert_eq!(due(None, day("2026_11_27")), Ok(()));
+        assert_eq!(due(None, day("2026_11_27"), Default::default()), Ok(()));
         assert_eq!(
-            due(Some(day("2026_11_10")), day("2026_11_27")),
+            due(
+                Some(day("2026_11_10")),
+                day("2026_11_27"),
+                Default::default()
+            ),
             Err(day("2026_12_01")),
             "the same month"
         );
-        assert_eq!(due(Some(day("2026_10_28")), day("2026_11_02")), Ok(()));
         assert_eq!(
-            due(Some(day("2027_02_02")), day("2027_03_02")),
+            due(
+                Some(day("2026_10_28")),
+                day("2026_11_02"),
+                Default::default()
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            due(
+                Some(day("2027_02_02")),
+                day("2027_03_02"),
+                Default::default()
+            ),
             Ok(()),
             "a 28-day February is a month"
+        );
+        assert_eq!(
+            due(
+                Some(day("2026_11_10")),
+                day("2026_11_27"),
+                crate::update::Every::Day
+            ),
+            Ok(()),
+            "daily updates import every commit"
         );
     }
 

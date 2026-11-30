@@ -433,7 +433,8 @@ The CSV has no versions, so a version is the date of the last commit that
 changed it, e.g. `2026_11_27`, which hazine asks GitLab's API for along with
 the file's SHA-256. `import` makes one a month: while that commit is from the
 same calendar month as the newest import, it does nothing (`--force` imports
-anyway). It uses the CSV in commonmeta's cache (root's
+anyway); the daily updates import every new commit. It uses the CSV in
+commonmeta's cache (root's
 `~/.cache/commonmeta/retractionwatch/retraction_watch.csv`, and under sudo the
 invoking user's) when it has that commit's SHA-256, or downloads that
 commit's CSV there; a `--file` must be that commit's too. A header other than
@@ -491,7 +492,7 @@ GeoNames publishes daily without releases, so a version is the dump's date:
 the latest modification of a place in it, e.g. `2026_11_30`. `import` uses
 the files in commonmeta's cache (root's `~/.cache/commonmeta/geonames`, and
 under sudo the invoking user's) when they were downloaded this calendar
-month, or downloads them there (`--refresh` downloads them again). The key
+month (today, for the daily updates), or downloads them there (`--refresh` downloads them again). The key
 comes from `MAXMIND_LICENSE_KEY` in the environment or in `hazine.env`;
 MaxMind's newest `GeoLite2-City-CSV_<date>.zip` is reused from the same
 cache when its SHA-256 matches, or downloaded there. With `--dir`, the newest
@@ -532,6 +533,54 @@ GeoLite2 is under MaxMind's
 [GeoLite2 End User License Agreement](https://www.maxmind.com/en/geolite2/eula):
 keep it in the private bucket, and credit MaxMind wherever its data is shown.
 
+## Scheduled updates
+
+`hazine setup` also installs two systemd timers that run `hazine update`,
+which imports what's new in each source, then points its views at it, one
+source after the other:
+
+| Timer | When | Sources (`all`) |
+|-------|------|-----------------|
+| `hazine-update-daily.timer` | every day at 04:00 | `retractionwatch`, `pubmed` |
+| `hazine-update-monthly.timer` | the 3rd of every month at 03:00 | `ror`, `geonames`, `wikidata`, `comet`, `openalex` |
+
+Both start up to 15 minutes late on purpose, and run at the next boot when
+the host was off at the time. They take turns (a lock): a daily update waits
+for a long monthly OpenAlex import to finish. Imports run below the Quack
+server's priority, which keeps serving.
+
+| Source | What an update does |
+|--------|---------------------|
+| `ror` | imports the newest release, if it isn't imported yet |
+| `openalex` | imports the newest snapshot, if it isn't imported yet (currently quarterly) |
+| `comet` | imports the newest data commit, if it isn't imported yet |
+| `wikidata` | asks Wikidata again for a snapshot of the day or month |
+| `geonames` | takes the dump of the day or month (and GeoLite2, with a MaxMind key) |
+| `retractionwatch` | imports the newest commit's CSV (monthly: one per month) |
+| `pubmed` | imports the current `PMC-ids.csv.gz`, if it isn't imported yet |
+
+The daily updates keep a version per day in the lake's bucket and catalog:
+about 80 MB for Retraction Watch (working days only) and 450 MB for PubMed
+(the original and its Parquet), some 180 GB a year together. ORCID publishes once
+a year (in October), so it isn't part of the updates: import a new year with
+`hazine orcid import`. A source that fails doesn't stop the others; the run
+then fails, naming them, and systemd records it.
+
+```sh
+sudo hazine setup --daily-sources retractionwatch,geonames  # more daily sources
+sudo hazine setup --monthly-schedule 'Sun *-*-1..7 02:00'   # another OnCalendar schedule
+sudo hazine setup --daily-schedule off                      # no daily updates
+systemctl list-timers 'hazine-update-*'                     # when they run next
+sudo systemctl start hazine-update-daily                    # run one now
+journalctl -u hazine-update-monthly                         # what it did
+sudo hazine update --every month --sources ror --dry-run    # by hand
+```
+
+The settings are kept in `hazine.env` (`HAZINE_DAILY_SCHEDULE`,
+`HAZINE_DAILY_SOURCES`, `HAZINE_MONTHLY_SCHEDULE`, `HAZINE_MONTHLY_SOURCES`)
+and stay the same when setup is run again; changing them doesn't restart the
+Quack server. Setup checks the schedules with `systemd-analyze calendar`.
+
 ## Configuration
 
 Precedence: flags > environment > defaults. See `hazine setup --help` and
@@ -550,6 +599,12 @@ Precedence: flags > environment > defaults. See `hazine setup --help` and
 | `--log-format`    | `HAZINE_LOG_FORMAT`    | `text` (or `json`)     |
 
 The log level comes from `RUST_LOG` (default `info`).
+
+## Todo
+
+- Monthly and daily updates for ORCID, which is now imported by hand once
+  a year (`hazine orcid import`).
+- Crossref and DataCite as sources, with monthly and daily updates.
 
 ## License
 

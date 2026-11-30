@@ -1,0 +1,13 @@
+# /etc/systemd/system/{{unit}}.timer, written by `hazine setup`.
+# Change the schedule with: hazine setup --{{adverb}}-schedule '<OnCalendar>'
+[Unit]
+Description=hazine: {{adverb}} import of updated data sources, {{schedule}}
+
+[Timer]
+OnCalendar={{schedule}}
+# Run at the next boot when the host was off at the time.
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

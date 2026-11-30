@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
 use hazine::setup::{self, Catalog, SslMode, Storage, UrlStyle};
+use hazine::update::Every;
 use hazine::{Config, supervisor, token};
 
 /// Run a DuckDB Quack server for DuckLake on localhost.
@@ -86,6 +87,34 @@ enum Command {
     /// into the lake, and query them (on the server, as root).
     #[command(subcommand)]
     Wikidata(WikidataCommand),
+    /// Import whatever is new in each source, and point its views at it (on
+    /// the server, as root): what hazine-update-daily.timer and
+    /// hazine-update-monthly.timer run.
+    ///
+    /// Sources with releases (ror, comet, openalex) are imported only when
+    /// they have a release newer than the one imported; the others
+    /// (geonames, retractionwatch, pubmed, wikidata) have no releases, and a
+    /// new snapshot is taken, once per day or month (--every). ORCID
+    /// publishes yearly and is left out: use hazine orcid import. A failing
+    /// source doesn't stop the others.
+    Update {
+        /// How often updates run: day or month. A snapshot counts as current
+        /// if it is from this day or calendar month.
+        #[arg(long, default_value = "month")]
+        every: String,
+
+        /// Comma-separated: ror, geonames, wikidata, retractionwatch, pubmed,
+        /// comet, openalex, or all [default: HAZINE_DAILY_SOURCES or
+        /// HAZINE_MONTHLY_SOURCES (from hazine.env), else all: retractionwatch
+        /// and pubmed daily; ror, geonames, wikidata, comet and openalex
+        /// monthly].
+        #[arg(long)]
+        sources: Option<String>,
+
+        /// Show what each import would do; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -709,7 +738,32 @@ struct SetupArgs {
     #[arg(long)]
     memory_max: Option<String>,
 
-    /// Configure, but do not enable or restart the service.
+    /// When the daily updates run: a systemd OnCalendar expression, or off
+    /// [default: from the last setup, else every day at 04:00, "*-*-*
+    /// 04:00:00"].
+    #[arg(long, value_name = "ONCALENDAR|off", help_heading = "Updates")]
+    daily_schedule: Option<String>,
+
+    /// The sources updated daily, comma-separated (see hazine update), or
+    /// all: retractionwatch, pubmed [default: from the last setup, else
+    /// all].
+    #[arg(long, value_name = "SOURCES", help_heading = "Updates")]
+    daily_sources: Option<String>,
+
+    /// When the monthly updates run: a systemd OnCalendar expression, or off
+    /// [default: from the last setup, else the 3rd of every month at 03:00,
+    /// "*-*-03 03:00:00"].
+    #[arg(long, value_name = "ONCALENDAR|off", help_heading = "Updates")]
+    monthly_schedule: Option<String>,
+
+    /// The sources updated monthly, comma-separated (see hazine update), or
+    /// all: ror, geonames, wikidata, comet, openalex [default: from the last
+    /// setup, else all].
+    #[arg(long, value_name = "SOURCES", help_heading = "Updates")]
+    monthly_sources: Option<String>,
+
+    /// Configure, but do not enable or restart the service (or the update
+    /// timers).
     #[arg(long)]
     no_start: bool,
 
@@ -792,6 +846,31 @@ impl SetupArgs {
             |value| setup::render::url_style(value).map(|style| style.as_str().to_string()),
         )?;
         let url_style = setup::render::url_style(&url_style)?;
+        let updates = [
+            (Every::Day, self.daily_schedule, self.daily_sources),
+            (Every::Month, self.monthly_schedule, self.monthly_sources),
+        ]
+        .map(|(every, schedule, sources)| {
+            let (schedule_env, sources_env) = setup::render::update_envs(every);
+            let schedule =
+                setup::render::update_schedule(schedule.as_deref().unwrap_or(existing_or(
+                    &existing,
+                    schedule_env,
+                    setup::render::default_schedule(every),
+                )))?;
+            let sources = sources
+                .unwrap_or_else(|| existing_or(&existing, sources_env, "all").into())
+                .replace(' ', "");
+            // Checked, but kept as given: `all` follows new sources.
+            hazine::update::parse_sources(&sources, every)?;
+            Ok::<_, hazine::Error>(setup::render::Update {
+                every,
+                schedule,
+                sources,
+            })
+        });
+        let [daily, monthly] = updates;
+        let (daily, monthly) = (daily?, monthly?);
         Ok(setup::Options {
             catalog: Catalog {
                 host: pg_host,
@@ -811,6 +890,8 @@ impl SetupArgs {
             s3_key_id: self.s3_key_id,
             s3_secret: self.s3_secret,
             maxmind_license_key: self.maxmind_license_key,
+            daily,
+            monthly,
             duckdb_version: self.duckdb_version,
             quack_addr: self.quack_addr,
             threads: self.threads,
@@ -1065,6 +1146,7 @@ async fn main() -> ExitCode {
                     output,
                     dry_run,
                 } => hazine::geonames::import(hazine::geonames::ImportOptions {
+                    every: Default::default(),
                     dir,
                     refresh,
                     force,
@@ -1099,6 +1181,7 @@ async fn main() -> ExitCode {
                     output,
                     dry_run,
                 } => hazine::wikidata::import(hazine::wikidata::ImportOptions {
+                    every: Default::default(),
                     dir,
                     refresh,
                     force,
@@ -1168,6 +1251,7 @@ async fn main() -> ExitCode {
                     output,
                     dry_run,
                 } => hazine::retractionwatch::import(hazine::retractionwatch::ImportOptions {
+                    every: Default::default(),
                     file,
                     force,
                     output,
@@ -1189,6 +1273,47 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine retractionwatch panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Update {
+            every,
+            sources,
+            dry_run,
+        } => {
+            let parsed = Every::parse(&every).and_then(|every| {
+                // Unset, the sources setup recorded for this cadence.
+                let sources = sources
+                    .or_else(|| std::env::var(setup::render::update_envs(every).1).ok())
+                    .unwrap_or_else(|| "all".into());
+                Ok((every, hazine::update::parse_sources(&sources, every)?))
+            });
+            let (every, sources) = match parsed {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
+            // the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || {
+                hazine::update::run(hazine::update::Options {
+                    sources,
+                    every,
+                    dry_run,
+                })
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine update failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine update panicked");
                     ExitCode::FAILURE
                 }
             }

@@ -7,7 +7,8 @@
 //! OpenAlex (P10283) for institutions, funders and publishers. Each answer
 //! is a CSV of `item,id`, kept as Wikidata sent it. The three CSVs are
 //! cached in commonmeta's Wikidata cache (`~/.cache/commonmeta/wikidata`,
-//! root's and the sudo user's) for the rest of the calendar month, and a
+//! root's and the sudo user's) for the rest of the calendar month (the day,
+//! for daily updates), and a
 //! version is the day they were fetched (`2026_11_30`): so `import` makes one
 //! a month unless asked to `--refresh`.
 //!
@@ -258,7 +259,12 @@ fn fetch(scheme: &str, property: &str, filter: &str, path: &Path) -> Result<(), 
 /// The three CSVs: in `dir`; or, unless `refresh`, from a cache when all are
 /// there and fresh; else (with `download`) fetched into commonmeta's cache.
 /// `None` when they would have to be fetched and `download` is off.
-fn find_files(dir: Option<&Path>, refresh: bool, download: bool) -> Result<Option<Fetched>, Error> {
+fn find_files(
+    dir: Option<&Path>,
+    refresh: bool,
+    download: bool,
+    every: crate::update::Every,
+) -> Result<Option<Fetched>, Error> {
     if let Some(dir) = dir {
         let files = complete_in(dir, None)?.ok_or_else(|| Error::InvalidSetting {
             name: "--dir",
@@ -273,7 +279,7 @@ fn find_files(dir: Option<&Path>, refresh: bool, download: bool) -> Result<Optio
     if !refresh {
         let mut cached = Vec::new();
         for dir in cache::dirs(CACHE) {
-            if let Some(files) = complete_in(&dir, Some(day::since_month_start()))? {
+            if let Some(files) = complete_in(&dir, Some(every.cache_age_limit()))? {
                 cached.push(fetched(files));
             }
         }
@@ -477,6 +483,9 @@ pub struct ImportOptions {
     pub dir: Option<PathBuf>,
     /// Ask Wikidata again, though the cache has answers from this month.
     pub refresh: bool,
+    /// How often updates run: a cached snapshot counts if from this day or
+    /// calendar month.
+    pub every: crate::update::Every,
     /// Import again, though this version is imported.
     pub force: bool,
     /// Only write the Parquet files here; no lake.
@@ -488,7 +497,12 @@ pub struct ImportOptions {
 /// it in `spawn_blocking` (the S3 client needs the Tokio runtime around it).
 pub fn import(options: ImportOptions) -> Result<(), Error> {
     if options.dry_run {
-        match find_files(options.dir.as_deref(), options.refresh, false)? {
+        match find_files(
+            options.dir.as_deref(),
+            options.refresh,
+            false,
+            options.every,
+        )? {
             Some(found) => {
                 println!("version {}:", found.version);
                 for file in &found.files {
@@ -515,7 +529,8 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         return Ok(());
     }
 
-    let found = find_files(options.dir.as_deref(), options.refresh, true)?.expect("fetches");
+    let found =
+        find_files(options.dir.as_deref(), options.refresh, true, options.every)?.expect("fetches");
     for file in &found.files {
         check_csv(&file.path)?;
     }
@@ -706,7 +721,9 @@ mod tests {
     fn a_directory_must_have_all_three_csvs() {
         let dir = tempfile::tempdir().unwrap();
         write_csvs(dir.path());
-        let found = find_files(Some(dir.path()), false, false).unwrap().unwrap();
+        let found = find_files(Some(dir.path()), false, false, Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(found.files.len(), 3);
         assert_eq!(found.version, Version::of(SystemTime::now()));
         for file in &found.files {
@@ -715,7 +732,7 @@ mod tests {
         std::fs::write(dir.path().join(file_name("ringgold")), "error\n").unwrap();
         assert!(check_csv(&dir.path().join(file_name("ringgold"))).is_err());
         std::fs::remove_file(dir.path().join(file_name("openalex"))).unwrap();
-        assert!(find_files(Some(dir.path()), false, false).is_err());
+        assert!(find_files(Some(dir.path()), false, false, Default::default()).is_err());
     }
 
     #[test]

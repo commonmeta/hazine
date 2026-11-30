@@ -39,6 +39,7 @@ mod tempdir;
 mod tls;
 pub mod token;
 pub mod ui;
+pub mod update;
 pub mod wikidata;
 
 pub use error::Error;

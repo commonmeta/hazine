@@ -10,7 +10,8 @@
 //!
 //! `import` uses the files in commonmeta's cache
 //! (`~/.cache/commonmeta/geonames`, root's and the sudo user's) when they
-//! were downloaded this calendar month, or downloads them there. It
+//! were downloaded this calendar month (today, for daily updates), or
+//! downloads them there. It
 //! converts each to Parquet and stores the original files and the Parquet
 //! files in the lake's bucket under `sources/geonames/<version>/`. It then
 //! creates a schema named after the version (`geonames_2026_11_30`) with
@@ -28,7 +29,6 @@ use serde::Serialize;
 
 use crate::Error;
 use crate::cache;
-use crate::day;
 use crate::geolite2::{self, Geolite2};
 use crate::lake::{CSV, Limits, Runner, last_count, pairs};
 use crate::parts::{Layout, Part, Parts};
@@ -149,6 +149,7 @@ fn find_files(
     dir: Option<&Path>,
     download: bool,
     refresh: bool,
+    every: crate::update::Every,
 ) -> Result<Option<Vec<Local>>, Error> {
     let mut found = Vec::new();
     for name in FILES {
@@ -172,7 +173,7 @@ fn find_files(
                         .map(|dir| dir.join(name))
                         .filter(|path| path.is_file())
                         .filter_map(|path| Some((age(&path)?, path)))
-                        .filter(|(age, _)| *age <= day::since_month_start())
+                        .filter(|(age, _)| *age <= every.cache_age_limit())
                         .min_by_key(|(age, _)| *age)
                         .map(|(_, path)| path)
                 };
@@ -190,7 +191,7 @@ fn find_files(
                             &format!("{DUMP}/{name}"),
                             CACHE,
                             name,
-                            day::since_month_start(),
+                            every.cache_age_limit(),
                         )
                         .map_err(|e| Error::Import(format!("downloading {name}: {e}")))?
                         .0
@@ -645,6 +646,9 @@ pub struct ImportOptions {
     pub dir: Option<PathBuf>,
     /// Download the files again, though the cache has fresh ones.
     pub refresh: bool,
+    /// How often updates run: a cached snapshot counts if from this day or
+    /// calendar month.
+    pub every: crate::update::Every,
     /// Import again, though this version is imported.
     pub force: bool,
     /// Only write the Parquet files here; no lake.
@@ -656,7 +660,12 @@ pub struct ImportOptions {
 /// `spawn_blocking` (the S3 client needs the Tokio runtime around it).
 pub fn import(options: ImportOptions) -> Result<(), Error> {
     if options.dry_run {
-        match find_files(options.dir.as_deref(), false, options.refresh)? {
+        match find_files(
+            options.dir.as_deref(),
+            false,
+            options.refresh,
+            options.every,
+        )? {
             Some(files) => {
                 let dump = parse(&files)?;
                 let schema = dump.version.schema();
@@ -696,7 +705,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         return Ok(());
     }
 
-    let files = find_files(options.dir.as_deref(), true, options.refresh)?
+    let files = find_files(options.dir.as_deref(), true, options.refresh, options.every)?
         .expect("find_files downloads when asked to");
     let dump = parse(&files)?;
     let version = dump.version.clone();
@@ -950,7 +959,9 @@ mod tests {
     fn the_version_is_the_latest_modification() {
         let dir = tempfile::tempdir().unwrap();
         write_dump(dir.path(), &format!("{PASADENA}\n{BERLIN}\n"));
-        let files = find_files(Some(dir.path()), false, false).unwrap().unwrap();
+        let files = find_files(Some(dir.path()), false, false, Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(files.len(), 3);
         let dump = parse(&files).unwrap();
         assert_eq!(dump.version.to_string(), "2026_11_29");
@@ -960,7 +971,7 @@ mod tests {
         );
         std::fs::remove_file(dir.path().join(ADMIN1_FILE)).unwrap();
         assert!(
-            find_files(Some(dir.path()), false, false).is_err(),
+            find_files(Some(dir.path()), false, false, Default::default()).is_err(),
             "missing in --dir"
         );
     }
@@ -969,7 +980,12 @@ mod tests {
     fn rows_drop_empty_codes() {
         let dir = tempfile::tempdir().unwrap();
         write_dump(dir.path(), PASADENA);
-        let dump = parse(&find_files(Some(dir.path()), false, false).unwrap().unwrap()).unwrap();
+        let dump = parse(
+            &find_files(Some(dir.path()), false, false, Default::default())
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         let row = PlaceRow::from(&dump.places[0]);
         assert_eq!(row.admin1_code, Some("CA"));
         assert_eq!(row.date_modified, Some("2019-09-05"));
@@ -988,7 +1004,12 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         write_dump(dir.path(), &format!("{PASADENA}\n{BERLIN}\n"));
-        let dump = parse(&find_files(Some(dir.path()), false, false).unwrap().unwrap()).unwrap();
+        let dump = parse(
+            &find_files(Some(dir.path()), false, false, Default::default())
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         let out = dir.path().join("out");
         let mut parts = Vec::new();
         convert(&dump, &out, |table, part| {

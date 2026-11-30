@@ -1,0 +1,21 @@
+# /etc/systemd/system/{{unit}}.service, written by `hazine setup`.
+# Started by {{unit}}.timer; by hand: systemctl start {{unit}}
+[Unit]
+Description=hazine: {{adverb}} import of updated data sources
+# The catalog (Postgres), the data (S3) and the sources are on other hosts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# As root, like `sudo hazine <source> import`: DuckDB itself runs as hazine.
+Environment=HOME=/root
+EnvironmentFile=/etc/hazine/hazine.env
+# One update at a time: the daily one waits for a long monthly one, and the
+# other way round.
+ExecStart=/usr/bin/flock /run/lock/hazine-update.lock /usr/local/bin/hazine update --every {{every}}
+# An OpenAlex import takes hours.
+TimeoutStartSec=infinity
+# Below the Quack server, which keeps serving meanwhile.
+Nice=10
+IOSchedulingClass=idle
