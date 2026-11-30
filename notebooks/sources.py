@@ -47,10 +47,10 @@ def _(con, duckdb, mo, pl):
     # Versions named after a date sort as text; ROR's (v2.9, v2.16) don't.
     order = {"ror": "release_date"}
     # The records of a version, as each source's release table counts them.
-    # (OpenAlex's has no count.)
     counts = {
         "ror": "records",
         "orcid": "records",
+        "openalex": "works",
         "comet": "records",
         "wikidata": "identifiers",
         "geonames": "places",
@@ -59,7 +59,7 @@ def _(con, duckdb, mo, pl):
     }
     for source in sources:
         key = order.get(source, "version")
-        count = counts.get(source, "NULL")
+        count = counts[source]
         try:
             ((versions, oldest, newest, records),) = con.sql(
                 f"SELECT count(*), arg_min(version, {key}), arg_max(version, {key}), "
@@ -83,9 +83,9 @@ def _(con, duckdb, mo, pl):
             imported,
             mo.md(
                 "Records: in the newest version (ROR organizations, ORCID "
-                "records, COMET records, Wikidata identifiers, GeoNames places, "
-                "PubMed Central articles, Retraction Watch notices). Not imported "
-                f"yet: {', '.join(missing) or 'none'}."
+                "records, OpenAlex works, COMET records, Wikidata identifiers, "
+                "GeoNames places, PubMed Central articles, Retraction Watch "
+                f"notices). Not imported yet: {', '.join(missing) or 'none'}."
             ),
         ]
     )

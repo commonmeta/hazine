@@ -563,9 +563,13 @@ enum OpenalexCommand {
     /// Import the current OpenAlex release (Parquet, s3://openalex) into the
     /// lake, as schema openalex_<release date>, one table per entity.
     ///
-    /// Takes hours for the full release (about 800 GB); run it in tmux. It
-    /// resumes: tables already complete are kept. It stops if OpenAlex
-    /// publishes a new release meanwhile.
+    /// Copies the files unchanged into the lake's bucket first, under
+    /// sources/openalex/<version>/, and registers the copies as the tables'
+    /// data, so the release is stored once; last the table release, once
+    /// every entity is imported. Takes hours for the full release (about
+    /// 800 GB); run it in tmux. It resumes: files already copied and tables
+    /// already complete are kept. A table imported before is replaced by the
+    /// copies. It stops if OpenAlex publishes a new release meanwhile.
     Import {
         /// Only these entities, comma-separated, e.g. works,authors
         /// [default: all].
@@ -1140,7 +1144,9 @@ async fn main() -> ExitCode {
             }
         },
         Command::Openalex(command) => {
-            let result = match command {
+            // The copies into the bucket block on the S3 client: off the
+            // async runtime.
+            let result = tokio::task::spawn_blocking(move || match command {
                 OpenalexCommand::Import {
                     entities,
                     threads,
@@ -1155,11 +1161,16 @@ async fn main() -> ExitCode {
                 OpenalexCommand::Setup { release, dry_run } => {
                     hazine::openalex::setup(hazine::openalex::SetupOptions { release, dry_run })
                 }
-            };
+            })
+            .await;
             match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
                     tracing::error!(%error, "hazine openalex failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine openalex panicked");
                     ExitCode::FAILURE
                 }
             }

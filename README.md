@@ -165,19 +165,41 @@ sudo hazine openalex import             # all entities, works last
 sudo hazine openalex setup              # point the openalex views at it
 ```
 
-`import` reads exactly the files in the release's manifest into the schema
-`openalex_<release date>` (e.g. `openalex_2026_10_14`), one table per entity,
-and checks each table's row count against the manifest. It resumes: rerun it
-after an interruption, and complete tables are skipped. It stops if OpenAlex
-publishes a new release meanwhile. `--entities works,authors` imports only
-some; `--threads` and `--memory-limit` (default: half the CPUs, a fifth of
-RAM) keep room for hazine serve.
+`import` copies exactly the files in the release's manifest, unchanged, into
+the lake's bucket, so the release outlives OpenAlex's copy (eight files at a
+time, streamed through, each checked against the manifest's size):
+
+```
+s3://<bucket>/sources/openalex/2026_10_14/works/updated_date=2026-10-14/part_0001.parquet
+```
+
+It registers those copies as the data of the schema `openalex_<release
+date>` (e.g. `openalex_2026_10_14`), one table per entity, with
+`ducklake_add_data_files` (see [registered files](#storage-lookups-and-retention)),
+so the release is stored once, as OpenAlex published it. Each table is
+registered in one transaction that checks its row count against the
+manifest. Last, once every entity is imported, it creates the table
+`release` (the counts per entity, and the copies' paths), which marks the
+release complete: a later `import` of it does nothing. It resumes: rerun it
+after an interruption, and files already copied and complete tables are
+skipped. A release imported before hazine kept the copies gets them the
+same way: each of its tables is replaced by one of the copies, and
+DuckLake's cleanup deletes the old table's files a week later (with the
+next `hazine prune` or daily update), so the bucket holds the release
+twice for that week. It stops if OpenAlex publishes a new release
+meanwhile. `--entities works,authors` imports only some (and leaves the
+`release` table to an import of all); `--threads` and `--memory-limit`
+(default: half the CPUs, a fifth of RAM) keep room for hazine serve.
+Dropping a release's schema deletes its copies too, with DuckLake's
+cleanup.
 
 `setup` creates views in the `openalex` schema on the newest imported release
-(or `--release 2026-10-14`), so queries don't name a release:
+(or `--release 2026-10-14`), so queries don't name a release, and
+`openalex.releases` over every complete release:
 
 ```sql
 FROM openalex.release;   -- which release the views show
+FROM openalex.releases;  -- every release imported, newest first
 SELECT publication_year, count(*) FROM openalex.works GROUP BY ALL ORDER BY 1;
 ```
 
@@ -622,8 +644,9 @@ Quack server. Setup checks the schedules with `systemd-analyze calendar`.
 converted, unchanged, hazine doesn't copy it into the lake's data path: it
 creates the table and registers the file with DuckLake's
 `ducklake_add_data_files`. That is Retraction Watch's `notices`, PubMed's
-`articles`, Wikidata's `identifiers` and `organizations`, and GeoNames'
-`admin1`, `countries` and GeoLite2 tables. The other tables are built by SQL
+`articles`, Wikidata's `identifiers` and `organizations`, GeoNames'
+`admin1`, `countries` and GeoLite2 tables, and OpenAlex's tables (the copies
+of its files, as it publishes them). The other tables are built by SQL
 (ROR's `name`, ORCID without the XML, COMET's JSON, GeoNames' `places` with
 its names) and are copies. DuckLake owns a registered file: when its table
 is dropped and the snapshots that use it expire, DuckLake's cleanup deletes
@@ -651,7 +674,7 @@ of 100,000 rows:
 Looking up a DOI in PubMed's 12.7 million `articles` then reads one row group
 of 127 instead of all of them (8 ms instead of 63 ms locally, and far less
 transferred from S3); sorted, the file is also 28% smaller. A lookup by
-another column (`pmid`) still scans. OpenAlex's tables are imported as
+another column (`pmid`) still scans. OpenAlex's tables are its files as
 OpenAlex publishes them, unsorted.
 
 **Retention.** The daily updates keep a version per day for a year. After
@@ -659,9 +682,9 @@ importing, they thin older versions out to the first version of each
 calendar month, which is kept for good, so that the `history` views still
 reach back. Removing a version drops its schema, deletes its original and
 Parquet under `sources/<source>/<version>/`, and rebuilds the source's
-views; DuckLake's cleanup then deletes the files it wrote for the dropped
-tables once their snapshots are a week old (hazine doesn't rely on DuckLake's
-time travel beyond that). By hand, also for the monthly sources with daily
+views; DuckLake's cleanup, which every prune runs, then deletes the files of
+dropped tables once their snapshots are a week old (hazine doesn't rely on
+DuckLake's time travel beyond that). By hand, also for the monthly sources with daily
 versions (GeoNames, Wikidata), where it changes nothing as long as they run
 monthly:
 

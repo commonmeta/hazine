@@ -1,6 +1,7 @@
 //! The lake's bucket: uploads, for files too big for DuckDB (a BLOB holds at
-//! most 4 GB), multipart and streamed; and removing a version's files. With
-//! the credentials `hazine setup` wrote.
+//! most 4 GB), multipart and streamed; copies from a public bucket, streamed
+//! the same way; and removing a version's files. With the credentials
+//! `hazine setup` wrote.
 
 use std::io::Read;
 use std::path::Path;
@@ -18,6 +19,22 @@ const PART_SIZE: usize = 64 * 1024 * 1024;
 
 /// Parts uploading at once.
 const CONCURRENCY: usize = 4;
+
+/// Files copying at once, in [`Bucket::copy_from`]: one file's download is
+/// slower than the link, so several go at the same time. (Each buffers up
+/// to [`CONCURRENCY`] parts.)
+const COPY_FILES: usize = 8;
+
+/// One object for [`Bucket::copy_from`] to copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileCopy {
+    /// The key in the source bucket.
+    pub from: String,
+    /// The key in the lake's bucket.
+    pub to: String,
+    /// Its size, as the source lists it.
+    pub size: u64,
+}
 
 /// The lake's bucket.
 pub(crate) struct Bucket {
@@ -74,6 +91,24 @@ impl Bucket {
         })
     }
 
+    /// A public bucket, read without credentials (OpenAlex's: `openalex`, in
+    /// `us-east-1`). Must run inside a Tokio runtime, like
+    /// [`Bucket::from_env`].
+    pub(crate) fn public(name: &str, region: &str) -> Result<Self, Error> {
+        crate::tls::init();
+        let store = AmazonS3Builder::new()
+            .with_bucket_name(name)
+            .with_region(region)
+            .with_skip_signature(true)
+            .build()
+            .map_err(s3_error)?;
+        Ok(Bucket {
+            store,
+            name: name.to_string(),
+            runtime: tokio::runtime::Handle::try_current().map_err(s3_error)?,
+        })
+    }
+
     /// `s3://bucket/key`.
     pub(crate) fn url(&self, key: &str) -> String {
         format!("s3://{}/{key}", self.name)
@@ -115,6 +150,94 @@ impl Bucket {
             }
             Ok((objects.len(), bytes))
         })
+    }
+
+    /// Copy `files` from `source` into this bucket unchanged, several at a
+    /// time, each streamed through in parts. A file already here with its
+    /// size is skipped, so an interrupted copy resumes. `done` is called
+    /// after each file, with whether it was copied (or skipped) and its
+    /// size. Returns the bytes copied. The first failure stops the copy; a
+    /// failed file leaves no object behind.
+    pub(crate) fn copy_from(
+        &self,
+        source: &Bucket,
+        files: &[FileCopy],
+        mut done: impl FnMut(&FileCopy, bool),
+    ) -> Result<u64, Error> {
+        use futures_util::StreamExt;
+        self.runtime.block_on(async {
+            let mut copies = futures_util::stream::iter(files)
+                .map(|file| async move {
+                    let stored = match self.store.head(&Key::from(file.to.as_str())).await {
+                        Ok(meta) => Some(meta.size),
+                        Err(object_store::Error::NotFound { .. }) => None,
+                        Err(error) => return Err(s3_error(error)),
+                    };
+                    if stored == Some(file.size) {
+                        return Ok((file, false));
+                    }
+                    let size = self.copy_one(source, file).await?;
+                    if size != file.size {
+                        return Err(s3_error(format!(
+                            "{} has {size} bytes, {} lists {}",
+                            source.url(&file.from),
+                            source.name,
+                            file.size
+                        )));
+                    }
+                    Ok((file, true))
+                })
+                .buffer_unordered(COPY_FILES);
+            let mut bytes = 0;
+            while let Some(result) = copies.next().await {
+                let (file, copied) = result?;
+                if copied {
+                    bytes += file.size;
+                }
+                done(file, copied);
+            }
+            Ok(bytes)
+        })
+    }
+
+    /// Stream one object from `source` into this bucket; returns its size.
+    async fn copy_one(&self, source: &Bucket, file: &FileCopy) -> Result<u64, Error> {
+        let upload = self
+            .store
+            .put_multipart(&Key::from(file.to.as_str()))
+            .await
+            .map_err(s3_error)?;
+        let mut writer = WriteMultipart::new_with_chunk_size(upload, PART_SIZE);
+        let result: Result<u64, Error> = async {
+            let mut stream = source
+                .store
+                .get(&Key::from(file.from.as_str()))
+                .await
+                .map_err(s3_error)?
+                .into_stream();
+            let mut total = 0u64;
+            while let Some(bytes) = stream.try_next().await.map_err(s3_error)? {
+                writer
+                    .wait_for_capacity(CONCURRENCY)
+                    .await
+                    .map_err(s3_error)?;
+                total += bytes.len() as u64;
+                writer.put(bytes);
+            }
+            Ok(total)
+        }
+        .await;
+        match result {
+            Ok(total) => {
+                writer.finish().await.map_err(s3_error)?;
+                Ok(total)
+            }
+            Err(error) => {
+                // As in upload: the first error is the one that matters.
+                let _ = writer.abort().await;
+                Err(error)
+            }
+        }
     }
 
     /// Upload the file at `path` to `key` unchanged, in parts; returns its

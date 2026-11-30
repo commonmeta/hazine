@@ -157,9 +157,11 @@ pub fn run(options: Options) -> Result<(), Error> {
             setup(source)?;
         }
     }
-    if removed > 0 {
-        // The files DuckLake wrote for the dropped tables go once no
-        // snapshot of the last week needs them.
+    if !options.dry_run {
+        // The files of dropped tables go once no snapshot of the last week
+        // needs them: those of the versions removed now, a week from now,
+        // and those of tables dropped otherwise (an OpenAlex table replaced
+        // by its registered copies).
         runner.run(
             true,
             &format!(
