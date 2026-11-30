@@ -18,6 +18,7 @@ packages from `uv.lock`. Quit marimo (Ctrl-C) to close the tunnel.
 |----------|---------------|
 | `sources.py` | the versions of each source imported into the lake |
 | `ror_types.py` | ROR organizations by type, across all imported versions |
+| `orcid_countries.py` | ORCID records by country (of their first address), in each imported version |
 | `retractions.py` | Retraction Watch notices by year and kind, their reasons, and those about PubMed Central articles |
 
 ## Writing a notebook

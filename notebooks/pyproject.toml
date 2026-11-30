@@ -11,6 +11,7 @@ dependencies = [
     "marimo>=0.17",
     "polars>=1.30",
     "pyarrow>=20",
+    "pycountry>=26.2.16",
 ]
 
 [tool.uv]

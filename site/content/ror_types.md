@@ -8,7 +8,7 @@ toc: false
 # Where the page was before the site was flattened.
 aliases: [/notebooks/ror_types/]
 params:
-  exported: "2026-11-30 16:23 UTC"
+  exported: "2026-11-30 22:44 UTC"
 ---
 
 {{< notebook name="ror_types" >}}
