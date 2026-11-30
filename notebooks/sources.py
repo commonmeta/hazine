@@ -20,7 +20,7 @@ def _():
 def _(mo):
     mo.md(
         """
-        # The sources in the lake
+        # Sources in the data lake
 
         Every source imported into hazine keeps one schema per version, and a
         `releases` view over all of them. This lists what is there.
@@ -46,12 +46,24 @@ def _(con, duckdb, mo, pl):
     missing = []
     # Versions named after a date sort as text; ROR's (v2.9, v2.16) don't.
     order = {"ror": "release_date"}
+    # The records of a version, as each source's release table counts them.
+    # (OpenAlex's has no count.)
+    counts = {
+        "ror": "records",
+        "orcid": "records",
+        "comet": "records",
+        "wikidata": "identifiers",
+        "geonames": "places",
+        "pubmed": "articles",
+        "retractionwatch": "notices",
+    }
     for source in sources:
         key = order.get(source, "version")
+        count = counts.get(source, "NULL")
         try:
-            ((versions, oldest, newest),) = con.sql(
-                f"SELECT count(*), arg_min(version, {key}), arg_max(version, {key}) "
-                f"FROM {source}.releases"
+            ((versions, oldest, newest, records),) = con.sql(
+                f"SELECT count(*), arg_min(version, {key}), arg_max(version, {key}), "
+                f"arg_max({count}, {key}) FROM {source}.releases"
             ).fetchall()
         except duckdb.Error:
             missing.append(source)
@@ -62,13 +74,19 @@ def _(con, duckdb, mo, pl):
                     "versions": versions,
                     "oldest": str(oldest),
                     "newest": str(newest),
+                    "records": records,
                 }
             )
     imported = pl.DataFrame(rows)
     mo.vstack(
         [
             imported,
-            mo.md(f"Not imported yet: {', '.join(missing) or 'none'}."),
+            mo.md(
+                "Records: in the newest version (ROR organizations, ORCID "
+                "records, COMET records, Wikidata identifiers, GeoNames places, "
+                "PubMed Central articles, Retraction Watch notices). Not imported "
+                f"yet: {', '.join(missing) or 'none'}."
+            ),
         ]
     )
     return
