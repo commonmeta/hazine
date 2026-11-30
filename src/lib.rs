@@ -30,6 +30,7 @@ pub mod openalex;
 pub mod orcid;
 mod parts;
 pub mod pubmed;
+pub mod retention;
 pub mod retractionwatch;
 pub mod ror;
 mod s3;

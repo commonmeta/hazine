@@ -559,9 +559,10 @@ server's priority, which keeps serving.
 | `retractionwatch` | imports the newest commit's CSV (monthly: one per month) |
 | `pubmed` | imports the current `PMC-ids.csv.gz`, if it isn't imported yet |
 
-The daily updates keep a version per day in the lake's bucket and catalog:
-about 80 MB for Retraction Watch (working days only) and 450 MB for PubMed
-(the original and its Parquet), some 180 GB a year together. ORCID publishes once
+The daily updates keep a version per day for a year, then one per month
+(see [retention](#storage-lookups-and-retention)): about 80 MB a day for
+Retraction Watch (working days only) and 400 MB for PubMed (the original
+and its Parquet), some 160 GB in the bucket at the most. ORCID publishes once
 a year (in October), so it isn't part of the updates: import a new year with
 `hazine orcid import`. A source that fails doesn't stop the others; the run
 then fails, naming them, and systemd records it.
@@ -581,7 +582,7 @@ The settings are kept in `hazine.env` (`HAZINE_DAILY_SCHEDULE`,
 and stay the same when setup is run again; changing them doesn't restart the
 Quack server. Setup checks the schedules with `systemd-analyze calendar`.
 
-## Storage and lookups
+## Storage, lookups and retention
 
 **One copy of the Parquet.** Where a table is the Parquet file hazine
 converted, unchanged, hazine doesn't copy it into the lake's data path: it
@@ -618,6 +619,22 @@ of 127 instead of all of them (8 ms instead of 63 ms locally, and far less
 transferred from S3); sorted, the file is also 28% smaller. A lookup by
 another column (`pmid`) still scans. OpenAlex's tables are imported as
 OpenAlex publishes them, unsorted.
+
+**Retention.** The daily updates keep a version per day for a year. After
+importing, they thin older versions out to the first version of each
+calendar month, which is kept for good, so that the `history` views still
+reach back. Removing a version drops its schema, deletes its original and
+Parquet under `sources/<source>/<version>/`, and rebuilds the source's
+views; DuckLake's cleanup then deletes the files it wrote for the dropped
+tables once their snapshots are a week old (hazine doesn't rely on DuckLake's
+time travel beyond that). By hand, also for the monthly sources with daily
+versions (GeoNames, Wikidata), where it changes nothing as long as they run
+monthly:
+
+```sh
+sudo hazine prune --dry-run                          # what would be removed
+sudo hazine prune --sources pubmed --keep-days 180   # keep half a year
+```
 
 ## Configuration
 

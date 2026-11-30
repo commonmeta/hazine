@@ -1,13 +1,14 @@
-//! Uploads to the lake's bucket, for files too big for DuckDB (a BLOB holds
-//! at most 4 GB): multipart and streamed, with the credentials `hazine
-//! setup` wrote.
+//! The lake's bucket: uploads, for files too big for DuckDB (a BLOB holds at
+//! most 4 GB), multipart and streamed; and removing a version's files. With
+//! the credentials `hazine setup` wrote.
 
 use std::io::Read;
 use std::path::Path;
 
+use futures_util::TryStreamExt;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path as Key;
-use object_store::{ObjectStoreExt, WriteMultipart};
+use object_store::{ObjectStore, ObjectStoreExt, WriteMultipart};
 
 use crate::Error;
 use crate::setup::render;
@@ -85,6 +86,35 @@ impl Bucket {
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(error) => Err(s3_error(error)),
         }
+    }
+
+    /// Delete every object under `prefix` (a "directory", e.g.
+    /// `sources/pubmed/2026_11_29`); returns how many and their bytes.
+    pub(crate) fn delete_prefix(&self, prefix: &str) -> Result<(usize, u64), Error> {
+        let prefix = prefix.trim_end_matches('/');
+        if prefix.split('/').count() < 3 {
+            // Never a whole source, or the bucket.
+            return Err(s3_error(format!(
+                "refusing to delete everything under {prefix:?}"
+            )));
+        }
+        self.runtime.block_on(async {
+            let objects: Vec<_> = self
+                .store
+                .list(Some(&Key::from(prefix)))
+                .try_collect()
+                .await
+                .map_err(s3_error)?;
+            let mut bytes = 0;
+            for object in &objects {
+                self.store
+                    .delete(&object.location)
+                    .await
+                    .map_err(s3_error)?;
+                bytes += object.size;
+            }
+            Ok((objects.len(), bytes))
+        })
     }
 
     /// Upload the file at `path` to `key` unchanged, in parts; returns its

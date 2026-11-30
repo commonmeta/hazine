@@ -1534,6 +1534,7 @@ dependencies = [
  "clap",
  "commonmeta",
  "flate2",
+ "futures-util",
  "object_store",
  "parquet",
  "rayon",

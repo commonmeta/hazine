@@ -26,6 +26,8 @@ commonmeta = "0.12.30"
 # Flate2, tar and rayon as commonmeta's: ORCID's tar.gz, read and parsed in
 # parallel.
 flate2 = "1"
+# Listing objects in the lake's bucket (object_store's streams).
+futures-util = { version = "0.3", default-features = false }
 # S3 uploads too big for DuckDB, with ring like commonmeta (no aws-lc).
 object_store = { version = "0.14", default-features = false, features = ["aws-base", "reqwest", "ring", "tokio"] }
 # ROR's JSON to Parquet. Versions as commonmeta's, so they are built once.

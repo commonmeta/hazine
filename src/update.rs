@@ -12,7 +12,8 @@
 //! it isn't updated here: import it with `hazine orcid import`.
 //!
 //! A source that fails doesn't stop the others; the update fails at the end,
-//! naming them, so that systemd records the failure.
+//! naming them, so that systemd records the failure. Daily updates then prune
+//! their sources' versions older than a year (see [`crate::retention`]).
 
 use std::time::Duration;
 
@@ -166,6 +167,26 @@ pub fn run(options: Options) -> Result<(), Error> {
                 tracing::error!(source, %error, "update failed; going on with the others");
                 failed.push(source.as_str());
             }
+        }
+    }
+    // A daily update keeps a version a day: thin out those older than a
+    // year.
+    if options.every == Every::Day {
+        let sources: Vec<String> = options
+            .sources
+            .iter()
+            .filter(|source| crate::retention::prunable(source))
+            .cloned()
+            .collect();
+        if !sources.is_empty()
+            && let Err(error) = crate::retention::run(crate::retention::Options {
+                sources,
+                keep_days: crate::retention::KEEP_DAYS,
+                dry_run: options.dry_run,
+            })
+        {
+            tracing::error!(%error, "pruning old versions failed");
+            failed.push("pruning");
         }
     }
     if failed.is_empty() {

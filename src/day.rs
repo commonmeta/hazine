@@ -76,6 +76,14 @@ pub(crate) fn since_month_start() -> std::time::Duration {
     std::time::Duration::from_secs(now.as_secs().saturating_sub(start))
 }
 
+/// Today (UTC), in days since 1970-01-01.
+pub(crate) fn today() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (now.as_secs() / 86_400) as i64
+}
+
 /// How long ago the current day (UTC) began: a cache entry older than this
 /// is from an earlier day.
 pub(crate) fn since_day_start() -> std::time::Duration {

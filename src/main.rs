@@ -115,6 +115,23 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Remove daily versions older than a year, but the first of each
+    /// calendar month (on the server, as root): their schemas, their
+    /// originals and Parquet in the bucket. The daily updates run it.
+    Prune {
+        /// Comma-separated: retractionwatch, pubmed, geonames, wikidata (the
+        /// sources with daily versions), or all.
+        #[arg(long, default_value = "all")]
+        sources: String,
+
+        /// Keep every version younger than this many days.
+        #[arg(long, default_value_t = hazine::retention::KEEP_DAYS)]
+        keep_days: i64,
+
+        /// Show what would be removed; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -1314,6 +1331,47 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine update panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Prune {
+            sources,
+            keep_days,
+            dry_run,
+        } => {
+            let sources: Vec<String> = if sources.trim() == "all" {
+                hazine::update::SOURCES
+                    .iter()
+                    .filter(|s| hazine::retention::prunable(s))
+                    .map(|s| s.to_string())
+                    .collect()
+            } else {
+                sources.split(',').map(|s| s.trim().to_string()).collect()
+            };
+            if let Some(other) = sources.iter().find(|s| !hazine::retention::prunable(s)) {
+                eprintln!(
+                    "error: {other:?} has no daily versions; prune retractionwatch, pubmed, \
+                     geonames or wikidata"
+                );
+                return ExitCode::FAILURE;
+            }
+            let result = tokio::task::spawn_blocking(move || {
+                hazine::retention::run(hazine::retention::Options {
+                    sources,
+                    keep_days,
+                    dry_run,
+                })
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine prune failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine prune panicked");
                     ExitCode::FAILURE
                 }
             }
