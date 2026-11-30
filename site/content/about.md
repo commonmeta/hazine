@@ -4,7 +4,7 @@ weight: 2
 ---
 
 The notebooks query [hazine](https://github.com/commonmeta/hazine), a data
-lake of the open scholarly metadata [commonmeta](https://docs.commonmeta.org)
+lake of the Open Research Information [commonmeta](https://docs.commonmeta.org)
 works with, imported version by version and queried with SQL. hazine runs a
 [DuckDB](https://duckdb.org) server
 ([Quack](https://github.com/duckdb/duckdb-quack-infra)) for a
