@@ -78,6 +78,10 @@ enum Command {
     /// query it (on the server, as root).
     #[command(subcommand)]
     Retractionwatch(RetractionwatchCommand),
+    /// Import NCBI's PMC article ids (PMC-ids.csv.gz) into the lake, and
+    /// query them (on the server, as root).
+    #[command(subcommand)]
+    Pubmed(PubmedCommand),
     /// Print a new random access token, for QUACK_TOKEN.
     Token {
         /// Characters in the token.
@@ -168,6 +172,59 @@ enum CometCommand {
     Setup {
         /// The version, e.g. 2026_02_06_6f4066e [default: the newest
         /// imported].
+        #[arg(long)]
+        release: Option<String>,
+
+        /// Print the SQL; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PubmedCommand {
+    /// Import NCBI's PMC-ids.csv.gz (https://pmc.ncbi.nlm.nih.gov/tools/ftp/:
+    /// PMCID, PMID, DOI and citation of every PMC article) into the lake, as
+    /// schema pubmed_<date>, e.g. pubmed_2026_11_29.
+    ///
+    /// NCBI publishes the file daily without versions, so a version is the
+    /// day it was last modified, as NCBI's server reports. The file is taken
+    /// from commonmeta's cache (root's, and the sudo user's
+    /// ~/.cache/commonmeta/pubmed) when it is that version's, or downloaded
+    /// there. It and its Parquet are stored in the lake's bucket, under
+    /// sources/pubmed/<version>/. A version already imported is skipped.
+    Import {
+        /// A PMC-ids.csv.gz to import, which must be NCBI's current one (by
+        /// size) [default: commonmeta's cache].
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+
+        /// Import again, though this version is imported.
+        #[arg(long)]
+        force: bool,
+
+        /// Threads for DuckDB [default: half the CPUs].
+        #[arg(long)]
+        threads: Option<usize>,
+
+        /// DuckDB memory_limit for the conversion, e.g. 8GB [default: a fifth
+        /// of RAM].
+        #[arg(long)]
+        memory_limit: Option<String>,
+
+        /// Only write the Parquet file to this directory (needs the duckdb
+        /// CLI); no lake, no root, any OS.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["force", "dry_run"])]
+        output: Option<PathBuf>,
+
+        /// Show the version and the file found; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point the views in the pubmed schema (pubmed.articles, .release;
+    /// .releases and .history over every version) at an imported version.
+    Setup {
+        /// The version, e.g. 2026_11_29 [default: the newest imported].
         #[arg(long)]
         release: Option<String>,
 
@@ -972,6 +1029,42 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine geonames panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Pubmed(command) => {
+            // Blocking: commonmeta's HTTP client, and the S3 uploads wait on
+            // the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || match command {
+                PubmedCommand::Import {
+                    file,
+                    force,
+                    threads,
+                    memory_limit,
+                    output,
+                    dry_run,
+                } => hazine::pubmed::import(hazine::pubmed::ImportOptions {
+                    file,
+                    force,
+                    threads,
+                    memory_limit,
+                    output,
+                    dry_run,
+                }),
+                PubmedCommand::Setup { release, dry_run } => {
+                    hazine::pubmed::setup(hazine::pubmed::SetupOptions { release, dry_run })
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine pubmed failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine pubmed panicked");
                     ExitCode::FAILURE
                 }
             }

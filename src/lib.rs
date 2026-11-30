@@ -29,6 +29,7 @@ mod lake;
 pub mod openalex;
 pub mod orcid;
 mod parts;
+pub mod pubmed;
 pub mod retractionwatch;
 pub mod ror;
 mod s3;

@@ -76,6 +76,29 @@ pub(crate) fn since_month_start() -> std::time::Duration {
     std::time::Duration::from_secs(now.as_secs().saturating_sub(start))
 }
 
+/// The day of an HTTP date, `Sun, 29 Nov 2026 10:03:36 GMT`.
+pub(crate) fn from_http_date(value: &str) -> Option<i64> {
+    let mut fields = value.split_whitespace().skip(1);
+    let day: i64 = fields.next()?.parse().ok()?;
+    let month = match fields.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = fields.next()?.parse().ok()?;
+    parse(&format!("{year:04}-{month:02}-{day:02}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +119,12 @@ mod tests {
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+        assert_eq!(
+            from_http_date("Sun, 29 Nov 2026 10:03:36 GMT"),
+            parse("2026_11_29")
+        );
+        assert_eq!(from_http_date("Sun, 29 Foo 2026 10:03:36 GMT"), None);
+        assert_eq!(from_http_date(""), None);
         let feb3 = parse("2027_02_03").unwrap();
         assert_eq!(month_of(feb3), (2027, 2));
         assert_eq!(format(next_month(feb3), '_'), "2027_03_01");

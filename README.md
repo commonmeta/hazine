@@ -316,6 +316,51 @@ SELECT doi, enriched_value->>'$.affiliation[0].name' AS affiliation
 FROM comet.enrichments WHERE kind = 'author_affiliations' LIMIT 5;
 ```
 
+## PubMed Central ids
+
+hazine can import NCBI's
+[`PMC-ids.csv.gz`](https://pmc.ncbi.nlm.nih.gov/tools/ftp/) (about 250 MB,
+12.7 million rows): the PMCID, PMID, DOI, author manuscript id and citation
+of every PMC article, which maps between the three ids. On the server, as
+root:
+
+```sh
+sudo hazine pubmed import --dry-run   # the version and the file found
+sudo hazine pubmed import             # or --file /path/to/PMC-ids.csv.gz
+sudo hazine pubmed setup              # point the pubmed views at it
+```
+
+NCBI updates the file daily without versions, so a version is the day it
+was last modified, as NCBI's server reports it, e.g. `2026_11_29`. `import`
+uses the file in commonmeta's cache (root's
+`~/.cache/commonmeta/pubmed/PMC-ids.csv.gz`, and under sudo the invoking
+user's) when it has that version's size and was written since, or downloads
+it there; a `--file` must have that size too. A header other than the known
+one stops the import. The file and its Parquet go into the lake's bucket:
+
+```
+s3://<bucket>/sources/pubmed/2026_11_29/PMC-ids.csv.gz
+s3://<bucket>/sources/pubmed/2026_11_29/articles.parquet
+```
+
+The import creates the schema `pubmed_<version>` with the tables `articles`
+and `release` (the modification date, counts, file paths), in one
+transaction. `articles` has snake_case columns, `year` and `pmid` as numbers,
+and the DOI lowercased (none when it isn't one). `Release Date` is split
+into `live` and, for embargoed articles, `release_date`. A version that's
+already imported is skipped (`--force` imports it again); `--output <dir>`
+writes the Parquet file to a local directory instead (with the `duckdb`
+CLI). `setup` points the views in `pubmed` at a version, and creates
+`pubmed.releases` and `pubmed.history` over every imported version.
+
+```sql
+FROM pubmed.release;
+SELECT pmcid, pmid, doi FROM pubmed.articles WHERE doi = '10.1186/bcr271';
+-- Retraction Watch notices about PMC articles
+SELECT a.pmcid, n.nature, n.retraction_date
+FROM retractionwatch.notices AS n JOIN pubmed.articles AS a ON a.doi = n.original_paper_doi;
+```
+
 ## Retraction Watch
 
 hazine can import the [Retraction Watch](https://retractionwatch.com)
