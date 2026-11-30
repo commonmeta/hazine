@@ -101,6 +101,20 @@ pub(crate) fn is_identifier(value: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// SQL that creates `schema.table` with the columns of the Parquet file at
+/// `url`, and registers the file as its data rather than copying it into the
+/// lake's data path. DuckLake then owns the file: once the table is dropped
+/// and its snapshots expire, DuckLake's cleanup deletes it. So each import
+/// writes its Parquet under a new name ([`crate::day::stamp`]), never one an
+/// earlier, dropped table had. In the lake's transaction, inside `BEGIN`.
+pub(crate) fn register_sql(schema: &str, table: &str, url: &str) -> String {
+    let url = url.replace('\'', "''");
+    format!(
+        "CREATE TABLE {schema}.{table} AS FROM read_parquet('{url}') LIMIT 0;\n\
+         CALL ducklake_add_data_files(current_database(), '{table}', '{url}', schema => '{schema}');\n"
+    )
+}
+
 /// The last line of output that is a number: what `SELECT count(*)`
 /// printed.
 pub(crate) fn last_count(output: &str) -> Option<u64> {
@@ -224,6 +238,16 @@ mod tests {
         assert!(uses_plain_http("CREATE SECRET x (\n    USE_SSL false\n);"));
         assert!(!uses_plain_http("CREATE SECRET x (\n    USE_SSL true\n);"));
         assert!(!uses_plain_http("CREATE SECRET x (TYPE s3);"));
+    }
+
+    #[test]
+    fn registered_tables_take_the_files_columns() {
+        assert_eq!(
+            register_sql("pubmed_2026_11_29", "articles", "s3://lake/a'b.parquet"),
+            "CREATE TABLE pubmed_2026_11_29.articles AS FROM read_parquet('s3://lake/a''b.parquet') LIMIT 0;\n\
+             CALL ducklake_add_data_files(current_database(), 'articles', 's3://lake/a''b.parquet', \
+             schema => 'pubmed_2026_11_29');\n"
+        );
     }
 
     #[test]

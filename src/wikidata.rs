@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::Error;
 use crate::cache;
 use crate::day;
-use crate::lake::{CSV, Limits, Runner, last_count, pairs};
+use crate::lake::{CSV, Limits, Runner, last_count, pairs, register_sql};
 use crate::s3::Bucket;
 use crate::setup;
 use crate::tempdir::TempDir;
@@ -385,8 +385,8 @@ fn import_sql(limits: &Limits, secret: &str, imported: &Imported) -> String {
          DROP TABLE IF EXISTS {schema}.{IDENTIFIERS};\n\
          DROP TABLE IF EXISTS {schema}.{ORGANIZATIONS};\n\
          DROP TABLE IF EXISTS {schema}.{RELEASE};\n\
-         CREATE TABLE {schema}.{IDENTIFIERS} AS FROM read_parquet('{identifiers}');\n\
-         CREATE TABLE {schema}.{ORGANIZATIONS} AS FROM read_parquet('{organizations}');\n\
+         {register_identifiers}\
+         {register_organizations}\
          CREATE TABLE {schema}.{RELEASE} AS SELECT\n  \
            '{version}' AS version,\n  \
            DATE '{date}' AS fetched_date,\n  \
@@ -408,6 +408,8 @@ fn import_sql(limits: &Limits, secret: &str, imported: &Imported) -> String {
             &imported.identifiers,
             &imported.organizations
         ),
+        register_identifiers = register_sql(&schema, IDENTIFIERS, &imported.identifiers),
+        register_organizations = register_sql(&schema, ORGANIZATIONS, &imported.organizations),
         version = imported.version,
         date = imported.version.iso(),
         identifiers = sql_str(&imported.identifiers),
@@ -571,6 +573,7 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         crate::lake::installed_use_ssl()?,
     )?;
     let prefix = format!("{SOURCES}/{version}");
+    let stamp = crate::day::stamp(SystemTime::now());
     // The service account reads copies in a directory of its own, and DuckDB
     // writes the Parquet to the bucket.
     let account = runner.account().ok_or(Error::Unsupported(LINUX_ONLY))?;
@@ -580,8 +583,9 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         version,
         csvs: Vec::new(),
         source_files: Vec::new(),
-        identifiers: bucket.url(&format!("{prefix}/{IDENTIFIERS}.parquet")),
-        organizations: bucket.url(&format!("{prefix}/{ORGANIZATIONS}.parquet")),
+        // New names each import: DuckLake owns the files it registers.
+        identifiers: bucket.url(&format!("{prefix}/{IDENTIFIERS}-{stamp}.parquet")),
+        organizations: bucket.url(&format!("{prefix}/{ORGANIZATIONS}-{stamp}.parquet")),
     };
     for file in &found.files {
         let name = file_name(file.scheme);
@@ -761,7 +765,9 @@ mod tests {
             "list(DISTINCT id ORDER BY id) FILTER (WHERE scheme = 'ringgold') AS ringgold",
             "TO 's3://lake/sources/wikidata/2026_11_30/organizations.parquet'",
             "CREATE TABLE wikidata_2026_11_30.identifiers AS FROM read_parquet(\
-             's3://lake/sources/wikidata/2026_11_30/identifiers.parquet');",
+             's3://lake/sources/wikidata/2026_11_30/identifiers.parquet') LIMIT 0;\n\
+             CALL ducklake_add_data_files(current_database(), 'identifiers', \
+             's3://lake/sources/wikidata/2026_11_30/identifiers.parquet', schema => 'wikidata_2026_11_30');",
             "count(*) FILTER (WHERE scheme = 'openalex') AS openalex,",
             "DATE '2026-11-30' AS fetched_date,",
             "COMMIT;\nSELECT count(*) FROM wikidata_2026_11_30.identifiers;",

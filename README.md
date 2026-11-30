@@ -340,8 +340,8 @@ asks Wikidata again. The CSVs and the Parquet go into the lake's bucket:
 
 ```
 s3://<bucket>/sources/wikidata/2026_11_30/wikidata-ror.csv
-s3://<bucket>/sources/wikidata/2026_11_30/identifiers.parquet
-s3://<bucket>/sources/wikidata/2026_11_30/organizations.parquet
+s3://<bucket>/sources/wikidata/2026_11_30/identifiers-20261130T040312Z.parquet
+s3://<bucket>/sources/wikidata/2026_11_30/organizations-20261130T040312Z.parquet
 ```
 
 The mappings are many-to-many (some items have several RORs, some RORs are
@@ -393,7 +393,7 @@ one stops the import. The file and its Parquet go into the lake's bucket:
 
 ```
 s3://<bucket>/sources/pubmed/2026_11_29/PMC-ids.csv.gz
-s3://<bucket>/sources/pubmed/2026_11_29/articles.parquet
+s3://<bucket>/sources/pubmed/2026_11_29/articles-20261130T040312Z.parquet
 ```
 
 The import creates the schema `pubmed_<version>` with the tables `articles`
@@ -443,7 +443,7 @@ bucket:
 
 ```
 s3://<bucket>/sources/retractionwatch/2026_11_27/retraction_watch.csv
-s3://<bucket>/sources/retractionwatch/2026_11_27/notices.parquet
+s3://<bucket>/sources/retractionwatch/2026_11_27/notices-20261130T040312Z.parquet
 ```
 
 The import creates the schema `retractionwatch_<version>` with the tables
@@ -501,9 +501,9 @@ and the Parquet files go into the lake's bucket:
 
 ```
 s3://<bucket>/sources/geonames/2026_11_30/cities500.zip
-s3://<bucket>/sources/geonames/2026_11_30/places.parquet
+s3://<bucket>/sources/geonames/2026_11_30/places-20261130T040312Z.parquet
 s3://<bucket>/sources/geonames/2026_11_30/GeoLite2-City-CSV_20261127.zip
-s3://<bucket>/sources/geonames/2026_11_30/geolite2_city_blocks.parquet
+s3://<bucket>/sources/geonames/2026_11_30/geolite2_city_blocks-20261130T040312Z.parquet
 ```
 
 The import creates the schema `geonames_<version>` with the tables `places`
@@ -580,6 +580,21 @@ The settings are kept in `hazine.env` (`HAZINE_DAILY_SCHEDULE`,
 `HAZINE_DAILY_SOURCES`, `HAZINE_MONTHLY_SCHEDULE`, `HAZINE_MONTHLY_SOURCES`)
 and stay the same when setup is run again; changing them doesn't restart the
 Quack server. Setup checks the schedules with `systemd-analyze calendar`.
+
+## Storage
+
+**One copy of the Parquet.** Where a table is the Parquet file hazine
+converted, unchanged, hazine doesn't copy it into the lake's data path: it
+creates the table and registers the file with DuckLake's
+`ducklake_add_data_files`. That is Retraction Watch's `notices`, PubMed's
+`articles`, Wikidata's `identifiers` and `organizations`, and GeoNames'
+`admin1`, `countries` and GeoLite2 tables. The other tables are built by SQL
+(ROR's `name`, ORCID without the XML, COMET's JSON, GeoNames' `places` with
+its names) and are copies. DuckLake owns a registered file: when its table
+is dropped and the snapshots that use it expire, DuckLake's cleanup deletes
+it. So each import names its Parquet anew, e.g.
+`articles-20261130T040312Z.parquet`, and a re-import (`--force`) never
+reuses a file an earlier table had. The original download stays beside it.
 
 ## Configuration
 

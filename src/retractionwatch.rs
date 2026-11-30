@@ -31,7 +31,7 @@ use serde::Deserialize;
 use crate::Error;
 use crate::cache;
 use crate::day;
-use crate::lake::{CSV, Limits, Runner, last_count, pairs};
+use crate::lake::{CSV, Limits, Runner, last_count, pairs, register_sql};
 use crate::s3::Bucket;
 use crate::setup;
 use crate::tempdir::TempDir;
@@ -393,7 +393,7 @@ fn import_sql(limits: &Limits, secret: &str, imported: &Imported) -> String {
          BEGIN;\n\
          DROP TABLE IF EXISTS {schema}.{NOTICES};\n\
          DROP TABLE IF EXISTS {schema}.{RELEASE};\n\
-         CREATE TABLE {schema}.{NOTICES} AS FROM read_parquet('{parquet}');\n\
+         {register}\
          CREATE TABLE {schema}.{RELEASE} AS SELECT\n  \
            '{version}' AS version,\n  \
            '{commit}' AS commit,\n  \
@@ -415,6 +415,7 @@ fn import_sql(limits: &Limits, secret: &str, imported: &Imported) -> String {
         memory = sql_str(&limits.memory_limit),
         home = setup::HOME,
         convert = convert_sql(&imported.csv, &imported.parquet),
+        register = register_sql(&schema, NOTICES, &imported.parquet),
         commit = imported.remote.commit,
         committed = sql_str(&imported.remote.committed),
         url = sql_str(&imported.remote.url()),
@@ -611,7 +612,11 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         remote: remote.clone(),
         csv,
         source: bucket.url(&key),
-        parquet: bucket.url(&format!("{prefix}/{NOTICES}.parquet")),
+        // A new name each import: DuckLake owns the file it registers.
+        parquet: bucket.url(&format!(
+            "{prefix}/{NOTICES}-{}.parquet",
+            crate::day::stamp(std::time::SystemTime::now())
+        )),
     };
     tracing::info!(%schema, "converting and creating the tables");
     let output = runner.run(true, &import_sql(&limits, &secret, &stored))?;
@@ -865,7 +870,10 @@ mod tests {
             "'^10\\.\\d{4,9}/\\S+$') THEN lower(trim(\"OriginalPaperDOI\")) END AS original_paper_doi",
             "nullif(\"RetractionPubMedID\"::BIGINT, 0) AS retraction_pubmed_id",
             "CREATE TABLE retractionwatch_2026_11_27.notices AS FROM read_parquet(\
-             's3://lake/sources/retractionwatch/2026_11_27/notices.parquet');",
+             's3://lake/sources/retractionwatch/2026_11_27/notices.parquet') LIMIT 0;\n\
+             CALL ducklake_add_data_files(current_database(), 'notices', \
+             's3://lake/sources/retractionwatch/2026_11_27/notices.parquet', \
+             schema => 'retractionwatch_2026_11_27');",
             "'2026_11_27' AS version,",
             "'4f07abf128fccab0bf2810a59d24dc20ebfe03a7' AS commit,",
             "'2026-11-27T23:00:10.000+00:00'::TIMESTAMPTZ AS committed_at,",

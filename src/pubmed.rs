@@ -24,7 +24,7 @@ use commonmeta::pubmed::{PMC_IDS_CACHE_KEY as FILE, PMC_IDS_URL as URL};
 use crate::Error;
 use crate::cache;
 use crate::day;
-use crate::lake::{CSV, Limits, Runner, last_count, pairs};
+use crate::lake::{CSV, Limits, Runner, last_count, pairs, register_sql};
 use crate::s3::Bucket;
 use crate::setup;
 use crate::tempdir::TempDir;
@@ -306,7 +306,7 @@ fn import_sql(limits: &Limits, secret: &str, imported: &Imported) -> String {
          BEGIN;\n\
          DROP TABLE IF EXISTS {schema}.{ARTICLES};\n\
          DROP TABLE IF EXISTS {schema}.{RELEASE};\n\
-         CREATE TABLE {schema}.{ARTICLES} AS FROM read_parquet('{parquet}');\n\
+         {register}\
          CREATE TABLE {schema}.{RELEASE} AS SELECT\n  \
            '{version}' AS version,\n  \
            DATE '{date}' AS modified_date,\n  \
@@ -327,6 +327,7 @@ fn import_sql(limits: &Limits, secret: &str, imported: &Imported) -> String {
         memory = sql_str(&limits.memory_limit),
         home = setup::HOME,
         convert = convert_sql(&imported.csv, &imported.parquet),
+        register = register_sql(&schema, ARTICLES, &imported.parquet),
         date = version.iso(),
         last_modified = sql_str(&imported.remote.last_modified),
         source = sql_str(&imported.source),
@@ -488,7 +489,11 @@ pub fn import(options: ImportOptions) -> Result<(), Error> {
         remote: remote.clone(),
         csv,
         source: bucket.url(&key),
-        parquet: bucket.url(&format!("{prefix}/{ARTICLES}.parquet")),
+        // A new name each import: DuckLake owns the file it registers.
+        parquet: bucket.url(&format!(
+            "{prefix}/{ARTICLES}-{}.parquet",
+            crate::day::stamp(std::time::SystemTime::now())
+        )),
     };
     tracing::info!(%schema, threads = limits.threads, "converting and creating the tables");
     let output = runner.run(true, &import_sql(&limits, &secret, &stored))?;
@@ -664,7 +669,9 @@ mod tests {
             "THEN lower(trim(\"DOI\")) END AS doi",
             "\"Release Date\" = 'live' AS live",
             "CREATE TABLE pubmed_2026_11_29.articles AS FROM read_parquet(\
-             's3://lake/sources/pubmed/2026_11_29/articles.parquet');",
+             's3://lake/sources/pubmed/2026_11_29/articles.parquet') LIMIT 0;\n\
+             CALL ducklake_add_data_files(current_database(), 'articles', \
+             's3://lake/sources/pubmed/2026_11_29/articles.parquet', schema => 'pubmed_2026_11_29');",
             "DATE '2026-11-29' AS modified_date,",
             "'Sun, 29 Nov 2026 10:03:36 GMT' AS last_modified,",
             "'s3://lake/sources/pubmed/2026_11_29/PMC-ids.csv.gz'",
