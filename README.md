@@ -138,8 +138,13 @@ notebooks' own uv project, with the connection in its environment: the
 token reaches the notebooks only that way, never a file. Quit marimo
 (Ctrl-C) to close the tunnel. Options: `--dir` (another notebooks folder),
 `--name`, `--local-port` (tunnel, default 1294), `--port` (marimo, default
-2718), `--no-open`. See [notebooks/README.md](notebooks/README.md) for
-writing notebooks.
+2718), `--no-open`.
+
+`--export` runs the notebooks once and writes them as static HTML pages, with
+an index, to `notebooks/site/` (or the folder given); `--no-code` leaves the
+code out. Committed and pushed, they're deployed to GitHub Pages by the
+`notebooks` workflow. See [notebooks/README.md](notebooks/README.md) for
+writing and publishing notebooks.
 
 ## OpenAlex
 

@@ -110,6 +110,21 @@ pub(crate) fn stamp(time: std::time::SystemTime) -> String {
     )
 }
 
+/// `2026-11-30 10:23 UTC`: a time, for people.
+pub(crate) fn minute(time: std::time::SystemTime) -> String {
+    let seconds = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let of_day = seconds % 86_400;
+    format!(
+        "{} {:02}:{:02} UTC",
+        format((seconds / 86_400) as i64, '-'),
+        of_day / 3600,
+        of_day % 3600 / 60
+    )
+}
+
 /// The day of an HTTP date, `Sun, 29 Nov 2026 10:03:36 GMT`.
 pub(crate) fn from_http_date(value: &str) -> Option<i64> {
     let mut fields = value.split_whitespace().skip(1);
@@ -171,6 +186,10 @@ mod tests {
         assert_eq!(
             stamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_034_217)),
             "20261130T102337Z"
+        );
+        assert_eq!(
+            minute(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_034_217)),
+            "2026-11-30 10:23 UTC"
         );
     }
 }

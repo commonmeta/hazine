@@ -1,0 +1,39 @@
+# Publish the exported notebooks (notebooks/site/) on GitHub Pages.
+#
+# The pages are rendered where the hazine lake is reachable, with
+# `hazine notebook <host> --export`, and committed: rendering needs the SSH
+# tunnel to the server, so it can't run here. This only deploys them.
+name: notebooks
+
+on:
+  push:
+    branches: [main]
+    paths: ["notebooks/site/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push replaces a queued one.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that there are pages
+        run: test -f notebooks/site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: notebooks/site
+      - id: deployment
+        uses: actions/deploy-pages@v4

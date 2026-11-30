@@ -45,3 +45,27 @@ packages with `uv add --project notebooks <package>`, and commit
 `pyproject.toml` and `uv.lock` with the notebook. Format and lint with
 `uvx ruff format notebooks` and `uvx ruff check notebooks`.
 
+## Publishing
+
+The notebooks are published as static pages: each is run once against the
+lake and saved as HTML with its outputs. Tables and Altair charts work in the
+page (tooltips, zoom, Altair selections), marimo's sliders and dropdowns keep
+the state they were exported in, and nothing on the page needs the lake or
+the token. From the root of the repository:
+
+```sh
+hazine notebook hermione.front-matter.de --export                # all, to notebooks/site/
+hazine notebook hermione.front-matter.de ror_types --export      # one
+hazine notebook hermione.front-matter.de --export --no-code      # without the code
+git add notebooks/site && git commit -m "docs: update the notebook pages"
+git push
+```
+
+`--export` writes `<notebook>.html` and an `index.html` listing the pages
+(titled by each notebook's first heading). A notebook whose cells fail keeps
+its old page, and the export fails naming it, so a broken run never replaces
+a good page. Pushing changes to `notebooks/site/` on `main` runs the
+`notebooks` workflow (`.github/workflows/notebooks.yml`), which deploys the
+folder to GitHub Pages; it only deploys, since rendering needs the tunnel.
+Once, in the repository's settings under Pages, set the source to "GitHub
+Actions".

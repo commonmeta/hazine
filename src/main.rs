@@ -57,7 +57,8 @@ enum Command {
     Ui(UiArgs),
     /// Open the marimo notebooks (notebooks/ in a clone of the hazine
     /// repository) connected to a hazine server, through an SSH tunnel.
-    /// Quit marimo (Ctrl-C) to close the tunnel.
+    /// Quit marimo (Ctrl-C) to close the tunnel. With --export, write them
+    /// as static HTML pages to publish instead.
     ///
     /// Needs uv, which runs marimo, DuckDB, Polars and Altair from the
     /// notebooks' own project. The token is read from the server's
@@ -670,6 +671,23 @@ struct NotebookArgs {
     #[arg(long)]
     no_open: bool,
 
+    /// Rather than open the notebooks, run each once and write it as a
+    /// static HTML page, with an index.html, to publish (the GitHub Pages
+    /// workflow deploys notebooks/site). A notebook whose cells fail keeps
+    /// its old page.
+    #[arg(
+        long,
+        value_name = "DIR",
+        num_args = 0..=1,
+        default_missing_value = "notebooks/site",
+        conflicts_with = "no_open"
+    )]
+    export: Option<PathBuf>,
+
+    /// With --export: leave the notebooks' code out of the pages.
+    #[arg(long, requires = "export")]
+    no_code: bool,
+
     /// uv, which runs marimo in the notebooks' environment.
     #[arg(long, env = "HAZINE_UV", default_value = "uv")]
     uv: PathBuf,
@@ -692,6 +710,8 @@ impl From<NotebookArgs> for hazine::notebook::Options {
             port: args.port,
             token: args.token,
             open: !args.no_open,
+            export: args.export,
+            include_code: !args.no_code,
             uv: args.uv,
             ssh: args.ssh,
         }

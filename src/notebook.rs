@@ -8,12 +8,18 @@
 //! `HAZINE_NAME` (the server's name in DuckDB) and `HAZINE_TOKEN`. Their
 //! `lake.connect()` attaches the server with it; the token appears in no
 //! file.
+//!
+//! With `--export`, it runs each notebook once instead and writes it as a
+//! static HTML page (`marimo export html`), with an index page: the outputs
+//! (tables, Altair charts, which stay interactive) without the lake behind
+//! them, to publish (the GitHub Pages workflow deploys `notebooks/site/`).
 
 use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
 use crate::Error;
+use crate::tempdir::TempDir;
 use crate::ui::{TOKEN_ENV, check_name, open_tunnel, port_free, remote};
 
 /// The variables the notebooks connect with, besides [`TOKEN_ENV`].
@@ -43,6 +49,11 @@ pub struct Options {
     pub notebook: Option<PathBuf>,
     /// Open marimo in the browser; else only print its URL.
     pub open: bool,
+    /// Export the notebooks as static HTML pages to this folder, rather than
+    /// open them.
+    pub export: Option<PathBuf>,
+    /// With `export`: include the notebooks' code in the pages.
+    pub include_code: bool,
     /// uv, which runs marimo in the folder's environment.
     pub uv: PathBuf,
     /// The ssh client.
@@ -121,12 +132,19 @@ pub async fn run(options: Options) -> Result<(), Error> {
     // Absolute: marimo runs in the folder.
     let dir = std::fs::canonicalize(&options.dir)?;
     let target = std::fs::canonicalize(target)?;
-    port_free(options.port).map_err(|_| {
-        Error::Tunnel(format!(
-            "port {} is in use, perhaps by another marimo; pick another with --port",
-            options.port
-        ))
-    })?;
+    let notebooks = if target.is_dir() {
+        notebooks_in(&dir)?
+    } else {
+        vec![target.clone()]
+    };
+    if options.export.is_none() {
+        port_free(options.port).map_err(|_| {
+            Error::Tunnel(format!(
+                "port {} is in use, perhaps by another marimo; pick another with --port",
+                options.port
+            ))
+        })?;
+    }
 
     let remote = remote(&options.host, &options.ssh, options.token.as_deref()).await?;
     let mut tunnel = open_tunnel(
@@ -149,6 +167,13 @@ pub async fn run(options: Options) -> Result<(), Error> {
         (URI_ENV, uri.as_str()),
         (NAME_ENV, options.name.as_str()),
     ];
+
+    if let Some(out) = &options.export {
+        let result = export(&options, &dir, &notebooks, out, &env).await;
+        let _ = tunnel.kill().await; // Gone already if ssh failed.
+        tracing::info!("tunnel closed");
+        return result;
+    }
 
     let mut marimo = Command::new(&options.uv);
     marimo
@@ -192,6 +217,155 @@ pub async fn run(options: Options) -> Result<(), Error> {
     }
 }
 
+/// The notebooks in `dir`: its marimo files, by name.
+fn notebooks_in(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let is_python = path.extension().is_some_and(|e| e == "py");
+        let is_helper = path.file_name().is_some_and(|n| n == HELPER);
+        if is_python && !is_helper && std::fs::read_to_string(&path)?.contains("marimo.App(") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// A notebook's title: its first Markdown heading, else its file name.
+fn title(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|source| {
+            source
+                .lines()
+                .map(str::trim)
+                .find_map(|line| line.strip_prefix("# "))
+                .map(|title| title.trim().to_string())
+        })
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| stem(path))
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The index page of the exported notebooks: title, page, when exported.
+fn index_html(pages: &[(String, String, String)]) -> String {
+    let items: String = pages
+        .iter()
+        .map(|(title, file, when)| {
+            format!(
+                "    <li><a href=\"{}\">{}</a> <small>exported {}</small></li>\n",
+                escape(file),
+                escape(title),
+                escape(when)
+            )
+        })
+        .collect();
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  \
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  \
+         <title>hazine notebooks</title>\n  <style>\n    \
+         body {{ font-family: system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; \
+         padding: 0 1rem; line-height: 1.5; }}\n    \
+         small {{ color: #666; margin-left: .5rem; }}\n  </style>\n</head>\n<body>\n  \
+         <h1>hazine notebooks</h1>\n  <p>Static snapshots of the \
+         <a href=\"https://github.com/commonmeta/hazine/tree/main/notebooks\">marimo \
+         notebooks</a>, run against the hazine lake.</p>\n  <ul>\n{items}  </ul>\n\
+         </body>\n</html>\n"
+    )
+}
+
+/// The arguments of `uv` that export `notebook` to `output`.
+fn export_args(dir: &Path, notebook: &Path, output: &Path, include_code: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "run".into(),
+        "--project".into(),
+        dir.display().to_string(),
+        "marimo".into(),
+        "export".into(),
+        "html".into(),
+        notebook.display().to_string(),
+        "-o".into(),
+        output.display().to_string(),
+        "--force".into(),
+    ];
+    if !include_code {
+        args.push("--no-include-code".into());
+    }
+    args
+}
+
+/// Export each notebook to `out` as `<name>.html`, and write the index. A
+/// notebook whose cells fail keeps its old page; the export then fails,
+/// naming it, after the others.
+async fn export(
+    options: &Options,
+    dir: &Path,
+    notebooks: &[PathBuf],
+    out: &Path,
+    env: &[(&str, &str); 3],
+) -> Result<(), Error> {
+    std::fs::create_dir_all(out)?;
+    // marimo writes the page even when cells fail: only a clean one is
+    // moved into the site.
+    let scratch = TempDir::new()?;
+    let mut failed = Vec::new();
+    for notebook in notebooks {
+        let name = stem(notebook);
+        let page = scratch.path().join(format!("{name}.html"));
+        tracing::info!(notebook = %name, "exporting");
+        let status = Command::new(&options.uv)
+            .args(export_args(dir, notebook, &page, options.include_code))
+            .current_dir(dir)
+            .envs(env.iter().copied())
+            .kill_on_drop(true)
+            .status()
+            .await
+            .map_err(|source| Error::Spawn {
+                program: options.uv.clone(),
+                source,
+            })?;
+        if status.success() && page.is_file() {
+            std::fs::copy(&page, out.join(format!("{name}.html")))?;
+            tracing::info!(notebook = %name, to = %out.join(format!("{name}.html")).display(), "exported");
+        } else {
+            tracing::error!(notebook = %name, %status, "cells failed; its page is unchanged");
+            failed.push(name);
+        }
+    }
+    // The index lists every notebook with a page, new or old.
+    let mut pages = Vec::new();
+    for notebook in notebooks_in(dir)? {
+        let file = format!("{}.html", stem(&notebook));
+        if let Ok(modified) = std::fs::metadata(out.join(&file)).and_then(|m| m.modified()) {
+            pages.push((title(&notebook), file, crate::day::minute(modified)));
+        }
+    }
+    std::fs::write(out.join("index.html"), index_html(&pages))?;
+    tracing::info!(pages = pages.len(), index = %out.join("index.html").display(), "wrote the index");
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Import(format!(
+            "exporting {} failed (see marimo's output above)",
+            failed.join(", ")
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +394,48 @@ mod tests {
         );
         std::fs::remove_file(dir.path().join(HELPER)).unwrap();
         assert!(target(dir.path(), None).is_err());
+    }
+
+    #[test]
+    fn notebooks_are_found_and_titled() {
+        let dir = notebooks();
+        std::fs::write(
+            dir.path().join("ror_types.py"),
+            "import marimo\napp = marimo.App()\n    mo.md(\n        \"\"\"\n        # ROR <types>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("b.py"),
+            "import marimo\napp = marimo.App()\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(HELPER),
+            "app = marimo.App(  # not a notebook",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("util.py"), "x = 1\n").unwrap();
+        let found = notebooks_in(dir.path()).unwrap();
+        let names: Vec<String> = found.iter().map(|p| stem(p)).collect();
+        assert_eq!(names, ["b", "ror_types"]);
+        assert_eq!(title(&found[1]), "ROR <types>");
+        assert_eq!(title(&found[0]), "b");
+        let index = index_html(&[(
+            title(&found[1]),
+            "ror_types.html".into(),
+            "2026-11-30 10:23 UTC".into(),
+        )]);
+        assert!(index.contains("<li><a href=\"ror_types.html\">ROR &lt;types&gt;</a> <small>exported 2026-11-30 10:23 UTC</small></li>"));
+        let args = export_args(
+            Path::new("/n"),
+            Path::new("/n/a.py"),
+            Path::new("/t/a.html"),
+            false,
+        );
+        assert_eq!(
+            args.join(" "),
+            "run --project /n marimo export html /n/a.py -o /t/a.html --force --no-include-code"
+        );
     }
 
     #[test]
