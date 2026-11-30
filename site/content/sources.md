@@ -5,6 +5,8 @@ title: "The sources in the lake"
 description: "Every source imported into hazine keeps one schema per version, and a `releases` view over all of them. This lists what is there."
 width: full
 toc: false
+# Where the page was before the site was flattened.
+aliases: [/notebooks/sources/]
 params:
   exported: "2026-11-30 12:36 UTC"
 ---

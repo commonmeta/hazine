@@ -680,7 +680,7 @@ struct NotebookArgs {
     /// Rather than open the notebooks, run each once and write it as a
     /// static HTML page into the notebooks site, a Hugo site
     /// (static/notebooks/), with a page there that embeds it
-    /// (content/notebooks/); pushing it publishes them at
+    /// (content/); pushing it publishes them at
     /// notebooks.commonmeta.org. A notebook whose cells fail keeps its old
     /// pages [default: site, in the hazine repository].
     #[arg(

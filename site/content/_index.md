@@ -1,26 +1,42 @@
 ---
 title: Commonmeta Notebooks
-layout: hextra-home
+# The notebooks were listed at /notebooks/; keep its links working.
+aliases: [/notebooks/]
 cascade:
   - target:
       kind: page
     type: docs
 ---
 
-<div class="hx:mt-6 hx:mb-6">
-{{< hextra/hero-headline >}}
-  Commonmeta Notebooks
-{{< /hextra/hero-headline >}}
-</div>
+Analyses of Open Research Information: ROR, ORCID, OpenAlex, Retraction
+Watch and more, in the [hazine](/about/) data lake, as
+[marimo](https://marimo.io) notebooks with DuckDB,
+[Polars](https://pola.rs) and [Altair](https://altair-viz.github.io). Each
+page is a snapshot: the notebook run once against the lake, with its tables
+and charts (which stay interactive) but without the lake behind them. The
+notebooks are in the
+[hazine repository](https://github.com/commonmeta/hazine/tree/main/notebooks).
 
-<div class="hx:mb-12">
-{{< hextra/hero-subtitle >}}
-  Analyses of open scholarly metadata:&nbsp;<br class="hx:sm:block hx:hidden" />ROR, ORCID, OpenAlex, Retraction Watch and more, in one data lake.
-{{< /hextra/hero-subtitle >}}
-</div>
+{{< notebooks >}}
 
-<div class="hx:mb-6">
-{{< hextra/hero-button text="Notebooks" link="notebooks/" >}}
-</div>
+## Running and publishing
 
-{{< notebooks cols="3" >}}
+With access to a hazine server, from the root of a clone of the hazine
+repository, open the notebooks with
+
+```sh
+hazine notebook <host>             # pick one in marimo
+hazine notebook <host> ror_types   # or open one
+```
+
+and publish them here with
+
+```sh
+hazine notebook <host> --export    # all, into site/
+git add site && git commit -m "docs: update the notebooks"
+git push
+```
+
+The export writes each notebook's page to `site/static/notebooks/` and a
+page for it to `site/content/`; a notebook whose cells fail keeps its old
+pages. The site is built and published when `site/` changes on `main`.

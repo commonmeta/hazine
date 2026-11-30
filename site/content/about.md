@@ -1,6 +1,9 @@
 ---
 title: About
 weight: 2
+# Not a notebook: keep it out of the notebooks' sidebar (it is in the menu).
+sidebar:
+  exclude: true
 ---
 
 The notebooks query [hazine](https://github.com/commonmeta/hazine), a data

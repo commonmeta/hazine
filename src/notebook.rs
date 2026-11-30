@@ -31,9 +31,12 @@ pub const URI_ENV: &str = "HAZINE_QUACK_URI";
 pub const NAME_ENV: &str = "HAZINE_NAME";
 
 /// Where the export puts a notebook in the Hugo site: its HTML page, and the
-/// site's page that embeds it.
+/// site's page that embeds it (at the top of the site, `/<name>/`).
 const SITE_HTML: &str = "static/notebooks";
-const SITE_PAGES: &str = "content/notebooks";
+const SITE_PAGES: &str = "content";
+
+/// The first line of every page the export writes: only those it overwrites.
+const SITE_PAGE_MARK: &str = "# Written by `hazine notebook --export`";
 
 /// The files that make a folder hazine's notebooks.
 const PROJECT: &str = "pyproject.toml";
@@ -314,12 +317,14 @@ fn yaml(text: &str) -> String {
 fn site_page(name: &str, title: &str, description: &str, exported: &str) -> String {
     format!(
         "---\n\
-         # Written by `hazine notebook --export`: edit notebooks/{name}.py in the\n\
+         {SITE_PAGE_MARK}: edit notebooks/{name}.py in the\n\
          # hazine repository, and export it again.\n\
          title: {}\n\
          description: {}\n\
          width: full\n\
          toc: false\n\
+         # Where the page was before the site was flattened.\n\
+         aliases: [/notebooks/{name}/]\n\
          params:\n  \
            exported: {}\n\
          ---\n\n\
@@ -328,6 +333,18 @@ fn site_page(name: &str, title: &str, description: &str, exported: &str) -> Stri
         yaml(description),
         yaml(exported),
     )
+}
+
+/// Whether the export may write `page`: it is missing, or the export wrote
+/// it. The notebooks' pages share `content/` with the site's own (About).
+fn replaceable(page: &Path) -> Result<bool, Error> {
+    match std::fs::read_to_string(page) {
+        Ok(text) => Ok(text
+            .strip_prefix("---\n")
+            .is_some_and(|rest| rest.starts_with(SITE_PAGE_MARK))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The arguments of `hugo` that serve the site, opening the browser with
@@ -540,6 +557,17 @@ async fn export(
     let mut failed = Vec::new();
     for notebook in notebooks {
         let name = stem(notebook);
+        let markdown = page_dir.join(format!("{name}.md"));
+        if !replaceable(&markdown)? {
+            return Err(Error::InvalidSetting {
+                name: "--export",
+                reason: format!(
+                    "{} is a page of the site, not a notebook's: rename \
+                     notebooks/{name}.py",
+                    markdown.display()
+                ),
+            });
+        }
         let page = scratch.path().join(format!("{name}.html"));
         tracing::info!(notebook = %name, "exporting");
         let status = Command::new(&options.uv)
@@ -558,7 +586,6 @@ async fn export(
             std::fs::copy(&page, &html)?;
             let (title, description) = heading(notebook);
             let exported = crate::day::minute(std::time::SystemTime::now());
-            let markdown = page_dir.join(format!("{name}.md"));
             std::fs::write(&markdown, site_page(&name, &title, &description, &exported))?;
             tracing::info!(
                 notebook = %name,
@@ -654,11 +681,23 @@ mod tests {
         );
         assert!(page.contains("\ntitle: \"ROR \\\"types\\\"\"\n"), "{page}");
         assert!(page.contains("\nwidth: full\n"));
+        assert!(
+            page.contains("\naliases: [/notebooks/ror_types/]\n"),
+            "{page}"
+        );
         assert!(page.contains("  exported: \"2026-11-30 10:23 UTC\"\n"));
         assert!(
             page.ends_with("{{< notebook name=\"ror_types\" >}}\n"),
             "{page}"
         );
+        let site = tempfile::tempdir().unwrap();
+        let generated = site.path().join("ror_types.md");
+        assert!(replaceable(&generated).unwrap(), "a new page");
+        std::fs::write(&generated, &page).unwrap();
+        assert!(replaceable(&generated).unwrap(), "a page the export wrote");
+        let about = site.path().join("about.md");
+        std::fs::write(&about, "---\ntitle: About\n---\n").unwrap();
+        assert!(!replaceable(&about).unwrap(), "the site's own page");
         let args = export_args(
             Path::new("/n"),
             Path::new("/n/a.py"),

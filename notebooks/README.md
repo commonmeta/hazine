@@ -77,10 +77,12 @@ git push
 ```
 
 `--export` writes each notebook's page to `site/static/notebooks/` and a
-page for it to `site/content/notebooks/` (titled and described by the
-notebook's first heading and the paragraph after it), which embeds the
-notebook in the site. A notebook whose cells fail keeps its old pages, and
-the export fails naming it, so a broken run never replaces a good page.
+page for it to `site/content/` (at `/<name>/` on the site; titled and
+described by the notebook's first heading and the paragraph after it),
+which embeds the notebook in the site. A notebook whose cells fail keeps its
+old pages, and the export fails naming it, so a broken run never replaces a
+good page. A notebook can't be named after a page of the site's own (such as
+`about`): the export refuses to overwrite a page it didn't write.
 `--serve` exports too, then runs `hugo server` on the site
 (<http://localhost:1313/>) and `marimo edit` (<http://localhost:2718>) on
 the notebooks, through one tunnel, until Ctrl-C. Each notebook you save is
