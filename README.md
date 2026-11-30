@@ -260,7 +260,10 @@ from figshare into that cache.
 Earlier years can be imported too, to compare them: `--release
 2023_10,2024_10` imports those, and `--since 2020_10` imports every year from
 2020 on. Each archive is taken from the cache if it's there, otherwise
-downloaded (16 GB for 2020, growing to 57 GB for 2026). An archive hazine
+downloaded (16 GB for 2020, growing to 57 GB for 2026). figshare refuses
+requests from some servers (403 Forbidden); then the archives in the cache
+under their names are used as they are (a truncated one fails at the end of
+its conversion), and `--file` imports one from anywhere. An archive hazine
 downloads is removed once it's imported, since its original is in the bucket
 then; `--keep-downloads` keeps it. 2020 is the oldest year: 2019's archive is
 named otherwise, and earlier years' use other formats. It converts the archive to Parquet, one row per record: the iD, the

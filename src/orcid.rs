@@ -340,14 +340,9 @@ fn plan(selection: &Selection, file: Option<&Path>) -> Result<Vec<Planned>, Erro
     };
     let years = match articles() {
         Ok(years) => years,
-        Err(error) => match (selection, newest_archive(&dirs)) {
-            // Offline: the newest archive in a cache will do.
-            (Selection::Latest, Some((version, path))) => {
-                tracing::warn!(%error, "cannot ask figshare; using the newest cached archive");
-                return Ok(vec![Planned::Local(local(version, path)?)]);
-            }
-            _ => return Err(error),
-        },
+        // figshare refuses some servers' requests (403): what the cache has
+        // will do, unchecked against figshare's sizes.
+        Err(error) => return offline(selection, &dirs, error),
     };
     if let Selection::Latest = selection {
         let latest = years.last().map(|(_, id)| remote(*id)).transpose()?;
@@ -457,19 +452,80 @@ fn discard(source: &Source, keep: bool) {
 /// The newest summaries archive in `dirs`, by version. In-progress
 /// downloads (`.part`) don't count.
 fn newest_archive(dirs: &[PathBuf]) -> Option<(Version, PathBuf)> {
-    dirs.iter()
+    cached_archives(dirs).pop_last()
+}
+
+/// The archives in the caches under their names, by version (the first
+/// cache's, when several have one).
+fn cached_archives(dirs: &[PathBuf]) -> BTreeMap<Version, PathBuf> {
+    let mut found = BTreeMap::new();
+    for entry in dirs
+        .iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .flatten()
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let version = Version::from_filename(entry.file_name().to_str()?).ok()?;
-            entry
-                .file_type()
-                .ok()?
-                .is_file()
-                .then(|| (version, entry.path()))
-        })
-        .max_by_key(|(version, _)| *version)
+        .flatten()
+    {
+        let Some(version) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Version::from_filename(name).ok())
+        else {
+            continue;
+        };
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            found.entry(version).or_insert_with(|| entry.path());
+        }
+    }
+    found
+}
+
+/// The releases `selection` asks for from the caches alone, when figshare
+/// can't be asked (`error`): their sizes go unchecked, but a truncated
+/// archive still fails at the end of its conversion (the gzip checksum).
+fn offline(selection: &Selection, dirs: &[PathBuf], error: Error) -> Result<Vec<Planned>, Error> {
+    let archives = cached_archives(dirs);
+    let planned: Vec<(Version, PathBuf)> = match selection {
+        Selection::Latest => archives.into_iter().next_back().into_iter().collect(),
+        Selection::Releases(versions) => {
+            let mut planned = Vec::new();
+            let mut missing = Vec::new();
+            for version in versions {
+                let version = Version::parse(version)?;
+                match archives.get(&version) {
+                    Some(path) => planned.push((version, path.clone())),
+                    None => missing.push(version.filename()),
+                }
+            }
+            if !missing.is_empty() {
+                return Err(Error::Import(format!(
+                    "{error}; and the cache has no {}: download it where figshare answers, \
+                     and import it with --file",
+                    missing.join(", ")
+                )));
+            }
+            planned.sort();
+            planned
+        }
+        Selection::Since(_) => {
+            let wanted = selects(selection)?;
+            archives.into_iter().filter(|(v, _)| wanted(*v)).collect()
+        }
+    };
+    if planned.is_empty() {
+        return Err(Error::Import(format!(
+            "{error}; and the cache has no archive for it: download one where figshare \
+             answers, and import it with --file"
+        )));
+    }
+    tracing::warn!(
+        %error,
+        releases = %planned.iter().map(|(v, _)| v.to_string()).collect::<Vec<_>>().join(", "),
+        "cannot ask figshare; using the cached archives, their sizes unchecked"
+    );
+    planned
+        .into_iter()
+        .map(|(version, path)| Ok(Planned::Local(local(version, path)?)))
+        .collect()
 }
 
 /// `source` has the size figshare lists (when it lists one).
@@ -1100,6 +1156,50 @@ pub fn setup(options: SetupOptions) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_figshare_the_cached_archives_are_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = vec![dir.path().to_path_buf()];
+        for year in [2024, 2025, 2026] {
+            std::fs::write(
+                dir.path().join(format!("ORCID_{year}_10_summaries.tar.gz")),
+                "x",
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.path().join("58834837.tar.gz"), "x").unwrap();
+        let refused = || Error::Import("figshare: 403 Forbidden".into());
+        let versions = |planned: Vec<Planned>| -> Vec<String> {
+            planned.iter().map(|p| p.version().to_string()).collect()
+        };
+        let releases = Selection::Releases(vec!["2025_10".into(), "2024_10".into()]);
+        assert_eq!(
+            versions(offline(&releases, &dirs, refused()).unwrap()),
+            ["2024_10", "2025_10"]
+        );
+        assert_eq!(
+            versions(offline(&Selection::Since("2025_10".into()), &dirs, refused()).unwrap()),
+            ["2025_10", "2026_10"]
+        );
+        assert_eq!(
+            versions(offline(&Selection::Latest, &dirs, refused()).unwrap()),
+            ["2026_10"]
+        );
+        let missing = offline(
+            &Selection::Releases(vec!["2023_10".into()]),
+            &dirs,
+            refused(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(missing.contains("403 Forbidden"), "{missing}");
+        assert!(
+            missing.contains("ORCID_2023_10_summaries.tar.gz"),
+            "{missing}"
+        );
+        assert!(offline(&Selection::Since("2027_10".into()), &dirs, refused()).is_err());
+    }
 
     #[test]
     fn versions_come_from_file_names_and_sort_by_date() {
