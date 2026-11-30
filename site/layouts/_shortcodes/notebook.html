@@ -1,7 +1,6 @@
 {{- /*
   Embed a notebook exported by `hazine notebook <host> --export`: its static
-  HTML page, from static/notebooks/<name>.html, sized to its content. The
-  link to it on its own page is in the right sidebar (_partials/toc.html).
+  HTML page, from static/notebooks/<name>.html, sized to its content.
   Usage: {{< notebook name="retractions" >}}
 */ -}}
 {{- $name := .Get "name" -}}

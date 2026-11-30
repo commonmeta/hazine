@@ -16,3 +16,13 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* A notebook's links ("This notebook") at the bottom of the left sidebar,
+   on large screens: the list fills the sidebar, and they take the space
+   left above them. */
+.hazine-sidebar-list {
+  min-height: 100%;
+}
+.hazine-sidebar-list > li.hazine-notebook-links {
+  margin-top: auto;
+}

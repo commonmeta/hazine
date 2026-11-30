@@ -1,12 +1,11 @@
 {{/* Table of Contents */}}
 {{/*
-  Hextra v0.13.0's toc.html, with two changes for a notebook's page (one
-  with params.exported, written by `hazine notebook --export`): it shows a
-  link to the notebook on its own page here, even without a table of
-  contents, and "Edit this page" edits the notebook (notebooks/<name>.py),
-  not the page the export writes.
-  Compare with the theme's when upgrading Hextra.
+  Hextra v0.13.0's toc.html, with one change: a notebook's page (one with
+  params.exported, written by `hazine notebook --export`) has no right
+  sidebar, so that the notebook and its charts get its width. Compare with
+  the theme's when upgrading Hextra.
 */}}
+{{- if not .Params.exported }}
 {{/* TODO: toc bottom part should be able to hide */}}
 {{- $toc := .Params.toc | default true -}}
 {{- $onThisPage := (T "onThisPage") | default "On this page"}}
@@ -19,7 +18,7 @@
 {{- $headings := index $headingData "headings" -}}
 
 <nav class="hextra-toc hx:order-last hx:hidden hx:w-64 hx:shrink-0 hx:xl:block hx:print:hidden hx:px-4" aria-label="{{ $tableOfContents }}">
-  {{- if or $toc .Params.exported }}
+  {{- if $toc }}
     <div class="hextra-scrollbar hx:sticky hx:top-[var(--hextra-navbar-height)] hx:overflow-y-auto hx:pr-4 hx:pt-6 hx:text-sm [hyphens:auto] hx:max-h-[calc(100vh-var(--hextra-navbar-height)-env(safe-area-inset-bottom))] hx:ltr:-mr-4 hx:rtl:-ml-4">
       {{- with $headings -}}
         <p class="hx:mb-4 hx:font-semibold hx:tracking-tight">{{ $onThisPage }}</p>
@@ -36,11 +35,6 @@
         {{- $borderClass = "" -}}
       {{- end -}}
 
-      {{- if .Params.exported -}}
-        {{- $src := printf "notebooks/%s.html" .File.ContentBaseName | relURL -}}
-        <a class="hx:inline-block hx:rounded-sm hx:text-xs hx:font-medium hx:text-gray-500 hx:hover:text-gray-900 hx:dark:text-gray-400 hx:dark:hover:text-gray-100 hx:contrast-more:text-gray-800 hx:contrast-more:dark:text-gray-50 hx:hextra-focus-visible-inset" href="{{ $src }}">Open on its own page</a>
-      {{- end -}}
-
       {{/* TOC bottom part */}}
       <div class="{{ $borderClass }} hx:sticky hx:bottom-0 hx:flex hx:flex-col hx:items-start hx:gap-2 hx:pb-8 hx:border-gray-200 hx:dark:border-neutral-800 hx:contrast-more:border-t hx:contrast-more:border-neutral-400 hx:contrast-more:shadow-none hx:contrast-more:dark:border-neutral-400">
         {{- if and site.Params.toc.displayTags .Params.tags -}}
@@ -53,12 +47,8 @@
         {{- end -}}
         {{- if site.Params.editURL.enable -}}
           {{- $editURL := site.Params.editURL.base | default "" -}}
-          {{- $notebook := "" -}}
-          {{- if .Params.exported -}}
-            {{- $notebook = printf "https://github.com/commonmeta/hazine/edit/main/notebooks/%s.py" .File.ContentBaseName -}}
-          {{- end -}}
-          {{- with .Params.editURL | default $notebook -}}
-            {{/* if `editURL` is set in the front matter, or a notebook's */}}
+          {{- with .Params.editURL -}}
+            {{/* if `editURL` is set in the front matter */}}
             {{- $editURL = . -}}
           {{- else -}}
             {{- with .File -}}
@@ -84,6 +74,7 @@
     </div>
   {{ end -}}
 </nav>
+{{- end }}
 
 {{/* TOC subheadings component. This is a recursive component that renders a list of headings. */}}
 {{- define "toc-subheading" -}}
