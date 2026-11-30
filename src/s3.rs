@@ -9,7 +9,7 @@ use std::path::Path;
 use futures_util::TryStreamExt;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path as Key;
-use object_store::{ObjectStore, ObjectStoreExt, WriteMultipart};
+use object_store::{ClientOptions, ObjectStore, ObjectStoreExt, WriteMultipart};
 
 use crate::Error;
 use crate::setup::render;
@@ -43,6 +43,21 @@ pub(crate) struct Bucket {
     runtime: tokio::runtime::Handle,
 }
 
+/// How long one read of a response may wait for data, in place of
+/// object_store's 30 seconds for a whole request: a copy reads a file only
+/// as fast as its parts upload, and a large one takes minutes. (A cut-off
+/// read resumes where it stopped, but only for three minutes from the
+/// request's start, after which the copy fails.)
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The HTTP settings for both buckets: no limit on a whole request, a
+/// limit on each read.
+fn client_options() -> ClientOptions {
+    ClientOptions::new()
+        .with_timeout_disabled()
+        .with_read_timeout(READ_TIMEOUT)
+}
+
 fn s3_error(error: impl std::fmt::Display) -> Error {
     Error::Import(format!("object storage: {error}"))
 }
@@ -71,7 +86,8 @@ impl Bucket {
             .with_region(get("HAZINE_S3_REGION")?)
             .with_access_key_id(get("HAZINE_S3_KEY_ID")?)
             .with_secret_access_key(get("HAZINE_S3_SECRET")?)
-            .with_virtual_hosted_style_request(vhost);
+            .with_virtual_hosted_style_request(vhost)
+            .with_client_options(client_options());
         if endpoint != render::AWS {
             let scheme = if use_ssl { "https" } else { "http" };
             // A virtual-hosted endpoint names the bucket already.
@@ -100,6 +116,7 @@ impl Bucket {
             .with_bucket_name(name)
             .with_region(region)
             .with_skip_signature(true)
+            .with_client_options(client_options())
             .build()
             .map_err(s3_error)?;
         Ok(Bucket {
