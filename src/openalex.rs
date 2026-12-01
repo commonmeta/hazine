@@ -450,7 +450,7 @@ fn views_sql(
 }
 
 /// The release the manifest lists now.
-fn current_release(runner: &Runner) -> Result<Release, Error> {
+pub(crate) fn current_release(runner: &Runner) -> Result<Release, Error> {
     parse_manifest(&runner.run(false, &manifest_sql())?)
 }
 

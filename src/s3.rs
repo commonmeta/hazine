@@ -126,6 +126,86 @@ impl Bucket {
         })
     }
 
+    /// A bucket on an S3-compatible service with path-style requests, such as
+    /// Cloudflare R2 (`endpoint` e.g.
+    /// `https://<account>.eu.r2.cloudflarestorage.com`, region `auto`). Must
+    /// run inside a Tokio runtime, like [`Bucket::from_env`].
+    pub(crate) fn with_keys(
+        endpoint: &str,
+        name: &str,
+        key_id: &str,
+        secret: &str,
+    ) -> Result<Self, Error> {
+        crate::tls::init();
+        let store = AmazonS3Builder::new()
+            .with_bucket_name(name)
+            .with_region("auto")
+            .with_endpoint(endpoint.trim_end_matches('/'))
+            .with_access_key_id(key_id)
+            .with_secret_access_key(secret)
+            .with_virtual_hosted_style_request(false)
+            .with_client_options(client_options())
+            .build()
+            .map_err(s3_error)?;
+        Ok(Bucket {
+            store,
+            name: name.to_string(),
+            runtime: tokio::runtime::Handle::try_current().map_err(s3_error)?,
+        })
+    }
+
+    /// Write `bytes` to `key` in one request, with its Content-Type and
+    /// Cache-Control.
+    pub(crate) fn put_bytes(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        cache_control: &str,
+    ) -> Result<(), Error> {
+        use object_store::{Attribute, Attributes, PutOptions};
+        let mut attributes = Attributes::new();
+        attributes.insert(Attribute::ContentType, content_type.to_string().into());
+        attributes.insert(Attribute::CacheControl, cache_control.to_string().into());
+        let options = PutOptions {
+            attributes,
+            ..Default::default()
+        };
+        self.runtime.block_on(async {
+            self.store
+                .put_opts(&Key::from(key), bytes.into(), options)
+                .await
+                .map_err(s3_error)
+                .map(drop)
+        })
+    }
+
+    /// The object at `key`; none if there is none.
+    pub(crate) fn get_bytes(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.runtime.block_on(async {
+            match self.store.get(&Key::from(key)).await {
+                Ok(result) => Ok(Some(result.bytes().await.map_err(s3_error)?.to_vec())),
+                Err(object_store::Error::NotFound { .. }) => Ok(None),
+                Err(e) => Err(s3_error(e)),
+            }
+        })
+    }
+
+    /// The objects under `prefix`, by key, with their sizes.
+    pub(crate) fn list(&self, prefix: &str) -> Result<Vec<(String, u64)>, Error> {
+        self.runtime.block_on(async {
+            let mut objects: Vec<(String, u64)> = self
+                .store
+                .list(Some(&Key::from(prefix)))
+                .map_ok(|meta| (meta.location.to_string(), meta.size))
+                .try_collect()
+                .await
+                .map_err(s3_error)?;
+            objects.sort();
+            Ok(objects)
+        })
+    }
+
     /// `s3://bucket/key`.
     pub(crate) fn url(&self, key: &str) -> String {
         format!("s3://{}/{key}", self.name)

@@ -671,6 +671,55 @@ GeoLite2 is under MaxMind's
 [GeoLite2 End User License Agreement](https://www.maxmind.com/en/geolite2/eula):
 keep it in the private bucket, and credit MaxMind wherever its data is shown.
 
+## Publishing open snapshots
+
+hazine can publish releases of the open sources as Parquet files in a
+public bucket (e.g. Cloudflare R2, which charges nothing for downloads),
+with a read-only DuckLake catalog over them and over OpenAlex's own Parquet
+files on AWS, which AWS hosts for free. Anyone then queries them with
+DuckDB, without an account, a token or a server:
+
+```sql
+CREATE SECRET openalex (TYPE s3, KEY_ID '', SECRET '', REGION 'us-east-1', SCOPE 's3://openalex');
+ATTACH 'ducklake:https://data.example.org/catalog.ducklake' AS open (READ_ONLY);
+SELECT o.country_code, count(*)
+FROM open.openalex.institutions AS o JOIN open.ror.organizations AS r ON r.id = o.ror
+GROUP BY ALL ORDER BY 2 DESC;
+```
+
+The bucket's settings go in `/etc/hazine/public.env` (root only; apart from
+`hazine.env`, which `hazine setup` rewrites):
+
+```sh
+HAZINE_PUBLIC_S3_ENDPOINT=https://<account id>.eu.r2.cloudflarestorage.com
+HAZINE_PUBLIC_S3_KEY_ID=...
+HAZINE_PUBLIC_S3_SECRET=...
+HAZINE_PUBLIC_BUCKET=<bucket>
+HAZINE_PUBLIC_URL=https://data.example.org     # where the bucket is read
+```
+
+On the server, as root:
+
+```sh
+sudo hazine publish ror --dry-run    # the tables, rows and where they'd go
+sudo hazine publish ror              # the version ror.release shows; --version v2.16
+sudo hazine publish                  # only rebuild the catalog (a new OpenAlex release)
+```
+
+A version is written table by table as `<source>/<version>/<table>/part_N.parquet`
+(256 MB at most each), replacing what was published there before, and its
+rows are checked against the lake. Then `manifests/<source>/<version>.json`
+(the release, the licence, each file's URL, size and rows), `index.json`
+(the version of each source in the catalog) and `catalog.ducklake`, which
+names every file by its public URL. The catalog has the newest published
+version of each source, and the OpenAlex release AWS has now: OpenAlex
+replaces its files with each release, so `hazine publish` rebuilds the
+catalog for the next one (`--no-openalex` leaves it out).
+
+Only sources whose licence allows it can be published: ROR, ORCID, COMET,
+Wikidata, Crossref journals and DataCite clients (CC0), and GeoNames (CC BY
+4.0), never with MaxMind's GeoLite2, whose licence forbids it.
+
 ## Scheduled updates
 
 `hazine setup` also installs two systemd timers that run `hazine update`,

@@ -31,6 +31,7 @@ pub mod notebook;
 pub mod openalex;
 pub mod orcid;
 mod parts;
+pub mod publish;
 pub mod pubmed;
 pub mod retention;
 pub mod retractionwatch;

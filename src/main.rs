@@ -138,6 +138,32 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Publish a source's version as open Parquet files, with a manifest,
+    /// in the public bucket of /etc/hazine/public.env (on the server, as
+    /// root), and rebuild the read-only DuckLake catalog over everything
+    /// published there and OpenAlex's own files on AWS. Without a source,
+    /// only rebuild the catalog (e.g. after a new OpenAlex release).
+    ///
+    /// Only sources whose licence allows it: ror, orcid, comet, wikidata,
+    /// crossref, datacite (CC0) and geonames (CC BY 4.0, without GeoLite2).
+    /// Anyone then reads them with DuckDB: ATTACH
+    /// 'ducklake:<HAZINE_PUBLIC_URL>/catalog.ducklake' (READ_ONLY).
+    Publish {
+        /// The source to publish, e.g. ror.
+        source: Option<String>,
+
+        /// Its version, e.g. v2.16 [default: the one its release view shows].
+        #[arg(long, requires = "source")]
+        version: Option<String>,
+
+        /// Leave OpenAlex out of the catalog.
+        #[arg(long)]
+        no_openalex: bool,
+
+        /// Show what would be published; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Remove daily versions older than a year, but the first of each
     /// calendar month (on the server, as root): their schemas, their
     /// originals and Parquet in the bucket. The daily updates run it.
@@ -1583,6 +1609,34 @@ async fn main() -> ExitCode {
                 }
                 Err(error) => {
                     tracing::error!(%error, "hazine prune panicked");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Publish {
+            source,
+            version,
+            no_openalex,
+            dry_run,
+        } => {
+            // Blocking: the S3 requests wait on the runtime from this thread.
+            let result = tokio::task::spawn_blocking(move || {
+                hazine::publish::run(hazine::publish::Options {
+                    source,
+                    version,
+                    no_openalex,
+                    dry_run,
+                })
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "hazine publish failed");
+                    ExitCode::FAILURE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "hazine publish panicked");
                     ExitCode::FAILURE
                 }
             }
