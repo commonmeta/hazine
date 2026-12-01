@@ -22,6 +22,7 @@ pinned packages from `uv.lock`. Quit marimo (Ctrl-C) to end the session.
 | `ror.py` | ROR organizations by type, across all imported versions |
 | `orcid.py` | ORCID records by country (of their first address), in each imported version |
 | `comet.py` | COMET enrichments of DataCite records: author affiliations by organization and country, preprints matched to published versions, reclassified resource types |
+| `open_catalog.py` | ROR, OpenAlex and COMET from the public catalog at data.commonmeta.org only (no lake, no token): ROR in OpenAlex, COMET's arXiv affiliations by ROR type and country |
 | `retractions.py` | Retraction Watch notices by year and kind, their reasons, and those about PubMed Central articles |
 
 ## Writing a notebook
