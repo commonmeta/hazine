@@ -18,7 +18,7 @@ def _():
 def _(mo):
     mo.md(
         """
-        # ROR, OpenAlex and COMET from the open catalog
+        # Open catalog
 
         Everything here comes from a public, read-only DuckLake catalog: ROR
         and COMET as Parquet files on `data.commonmeta.org`, OpenAlex as the
