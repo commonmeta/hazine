@@ -377,5 +377,99 @@ def _(donut, pl, typed, version):
     return
 
 
+@app.cell
+def _(mo):
+    mo.md(
+        """
+        ### By domain
+
+        The works of each type by the domain of their primary topic (Life,
+        Social, Physical or Health Sciences): one domain per work. Works
+        without a topic are left out.
+        """
+    )
+    return
+
+
+@app.cell
+def _(con, mo):
+    # A second scan of the works: their type and their primary topic's
+    # domain, a plain aggregate (the domains' names come with it).
+    domains = mo.sql(
+        """
+        SELECT type,
+               CAST(regexp_extract(primary_topic.domain.id, '(\\d+)$', 1)
+                    AS INTEGER) AS domain_id,
+               primary_topic.domain.display_name AS domain,
+               count(*) AS works
+        FROM openalex.works
+        WHERE primary_topic.domain.id IS NOT NULL
+        GROUP BY ALL
+        """,
+        engine=con,
+        output=False,
+    )
+    return (domains,)
+
+
+@app.cell
+def _(alt, domains, palette, pl, version):
+    # Every type, by its works with a topic, after all works together; each
+    # domain's share of them.
+    _types = domains.with_columns(pl.col("type").fill_null("none"))
+    _all = (
+        _types.group_by("domain_id", "domain")
+        .agg(pl.col("works").sum())
+        .with_columns(pl.lit("all works").alias("type"))
+        .select(_types.columns)
+    )
+    by_domain = pl.concat([_all, _types]).with_columns(
+        (pl.col("works") / pl.col("works").sum().over("type")).alias("share")
+    )
+    _order = ["all works"] + (
+        _types.group_by("type")
+        .agg(pl.col("works").sum())
+        .sort("works", descending=True)["type"]
+        .to_list()
+    )
+    # The domains in OpenAlex's order, each in one of the colors above.
+    _domains = by_domain.select("domain_id", "domain").unique().sort("domain_id")
+    _names = _domains["domain"].to_list()
+    _colors = [palette[i] for i in range(len(_names))]
+    # One bar per type, to 100%: its mix of domains, whatever its size, the
+    # segments in the domains' order.
+    (
+        alt.Chart(by_domain)
+        .mark_bar()
+        .encode(
+            x=alt.X(
+                "works:Q",
+                stack="normalize",
+                axis=alt.Axis(format="%"),
+                title="share of the type's works with a topic",
+            ),
+            y=alt.Y("type:N", sort=_order, title=None),
+            color=alt.Color(
+                "domain:N",
+                scale=alt.Scale(domain=_names, range=_colors),
+                title="domain",
+            ),
+            order=alt.Order("domain_id:Q"),
+            tooltip=[
+                "type",
+                "domain",
+                alt.Tooltip("works:Q", format=","),
+                alt.Tooltip("share:Q", format=".1%"),
+            ],
+        )
+        .properties(
+            title=f"OpenAlex works by type and domain ({version})",
+            width="container",
+            height=30 * len(_order),
+        )
+    )
+    return
+
+
 if __name__ == "__main__":
     app.run()
