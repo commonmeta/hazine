@@ -677,7 +677,8 @@ hazine can publish releases of the open sources as Parquet files in a
 public bucket (e.g. Cloudflare R2, which charges nothing for downloads),
 with a read-only DuckLake catalog over them and over OpenAlex's own Parquet
 files on AWS, which AWS hosts for free. Anyone then queries them with
-DuckDB, without an account, a token or a server:
+DuckDB 2.0 or later (the catalog file is in its storage format, which
+DuckDB 1.x can't open), without an account, a token or a server:
 
 ```sql
 CREATE SECRET openalex (TYPE s3, KEY_ID '', SECRET '', REGION 'us-east-1', SCOPE 's3://openalex');
