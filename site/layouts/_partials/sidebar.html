@@ -290,7 +290,7 @@
     <li class="hazine-notebook-links [word-break:break-word] hx:mt-5 hx:mb-2 hx:px-2 hx:py-1.5 hx:text-sm hx:font-semibold hx:text-gray-900 hx:dark:text-gray-100">
       <span class="hx:cursor-default">This notebook</span>
     </li>
-    <li>{{ template "sidebar-item-link" dict "active" false "open" false "title" "Open on its own page" "link" (printf "notebooks/%s.html" $name | relURL) }}</li>
+    <li>{{ template "sidebar-item-link" dict "active" false "open" false "title" "Open on its own page" "link" (printf "%s?exported=%s" (printf "notebooks/%s.html" $name | relURL) (urlquery .Params.exported)) }}</li>
     <li>{{ template "sidebar-item-link" dict "active" false "open" false "title" "Edit on GitHub" "link" (printf "https://github.com/commonmeta/hazine/edit/main/notebooks/%s.py" $name) }}</li>
   {{- end }}{{ end -}}
   {{- range site.Menus.sidebar -}}

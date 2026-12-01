@@ -5,9 +5,17 @@
 */ -}}
 {{- $name := .Get "name" -}}
 {{- $src := printf "notebooks/%s.html" $name | relURL -}}
-<iframe class="hazine-notebook" data-src="{{ $src }}" title="{{ .Page.Title }}"
+{{- /* The frame's address names the export, so that a browser loads each
+  new export rather than its copy of the last (the page is cached for ten
+  minutes, and a frame set from a script isn't always reloaded with the
+  page). */ -}}
+{{- $frame := $src -}}
+{{- with .Page.Params.exported -}}
+  {{- $frame = printf "%s?exported=%s" $src (urlquery .) -}}
+{{- end -}}
+<iframe class="hazine-notebook" data-src="{{ $frame }}" title="{{ .Page.Title }}"
   style="width: 100%; min-height: 80vh; border: 0; margin-top: 1rem"></iframe>
-<noscript><a href="{{ $src }}">Open the notebook</a></noscript>
+<noscript><a href="{{ $frame }}">Open the notebook</a></noscript>
 <script>
   // The notebook is on this site, so its page can be reached into. marimo
   // scrolls inside #App rather than the page: size the frame to #App's
