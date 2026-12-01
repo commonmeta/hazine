@@ -35,7 +35,7 @@ repository, open the notebooks with
 
 ```sh
 hazine notebook <host>             # pick one in marimo
-hazine notebook <host> ror_types   # or open one
+hazine notebook <host> ror         # or open one
 ```
 
 and publish them here with

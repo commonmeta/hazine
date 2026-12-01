@@ -786,7 +786,7 @@ mod tests {
             check_answer("item,id\nhttp://www.wikidata.org/entity/Q1,x\n"),
             Ok(1)
         );
-        // As on hermione: 1 MiB, then nothing, in the middle of a row.
+        // As seen on a server: 1 MiB, then nothing, in the middle of a row.
         let cut = "item,id\r\nhttp://www.wikidata.org/entity/Q1,52995\r\nhttp://www.wikidata.org/entity/Q";
         assert!(check_answer(cut).unwrap_err().contains("cut short"));
         let row = "item,id\nhttp://www.wikidata.org/entity/Q\n184\n";

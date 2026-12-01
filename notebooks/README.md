@@ -5,20 +5,23 @@ DuckDB, [Polars](https://pola.rs) and [Altair](https://altair-viz.github.io).
 Start them on your own machine with
 
 ```sh
-hazine notebook hermione.front-matter.de             # pick a notebook in marimo
-hazine notebook hermione.front-matter.de ror_types   # open one
+hazine notebook myserver             # pick a notebook in marimo
+hazine notebook myserver ror         # open one
 ```
 
-from the root of a clone of this repository. hazine opens the SSH tunnel,
-reads the server's token, and runs `marimo edit` in this folder's uv project
-(`uv run --project notebooks`), so every notebook gets the same pinned
-packages from `uv.lock`. Quit marimo (Ctrl-C) to close the tunnel.
+from the root of a clone of this repository, on a machine of the tailnet
+(`myserver` is the server's name there; `--tunnel` connects through an SSH
+tunnel instead, e.g. `hazine notebook myserver.example.org --tunnel`).
+hazine reads the server's token and runs `marimo edit` in this folder's uv
+project (`uv run --project notebooks`), so every notebook gets the same
+pinned packages from `uv.lock`. Quit marimo (Ctrl-C) to end the session.
 
 | Notebook | What it shows |
 |----------|---------------|
 | `sources.py` | the versions of each source imported into the lake |
-| `ror_types.py` | ROR organizations by type, across all imported versions |
-| `orcid_countries.py` | ORCID records by country (of their first address), in each imported version |
+| `ror.py` | ROR organizations by type, across all imported versions |
+| `orcid.py` | ORCID records by country (of their first address), in each imported version |
+| `comet.py` | COMET enrichments of DataCite records: author affiliations by organization and country, preprints matched to published versions, reclassified resource types |
 | `retractions.py` | Retraction Watch notices by year and kind, their reasons, and those about PubMed Central articles |
 
 ## Writing a notebook
@@ -32,11 +35,11 @@ from lake import connect
 con = connect()
 ```
 
-`connect()` attaches the server (named after its host, e.g. `hermione`) and
+`connect()` attaches the server (named after its host, e.g. `myserver`) and
 makes it the default, so queries name the schemas directly. Run SQL with
 `mo.sql(query, engine=con)`, which returns a Polars DataFrame, or with
 `con.sql(query).pl()`. A query that reads only the server's tables runs on the
-server, and only its result comes through the tunnel: aggregate there, then
+server, and only its result comes over the connection: aggregate there, then
 chart the result with Altair.
 
 The connection comes from the environment `hazine notebook` sets
@@ -49,12 +52,12 @@ packages with `uv add --project notebooks <package>`, and commit
 ## As apps
 
 ```sh
-hazine notebook hermione.front-matter.de --app               # all, as a gallery
-hazine notebook hermione.front-matter.de retractions --app   # one
+hazine notebook myserver --app               # all, as a gallery
+hazine notebook myserver retractions --app   # one
 ```
 
 `--app` runs the notebooks with `marimo run`: their outputs and controls,
-live against the lake through the tunnel, without the code and without
+live against the lake, without the code and without
 editing. Like `hazine notebook` itself, it runs only on your machine.
 
 ## Publishing
@@ -69,10 +72,10 @@ exported in, and nothing on the page needs the lake or the token. From the
 root of the repository:
 
 ```sh
-hazine notebook hermione.front-matter.de --export            # all, into site/
-hazine notebook hermione.front-matter.de ror_types --export  # one
-hazine notebook hermione.front-matter.de --serve             # export, edit, and preview the site
-hazine notebook hermione.front-matter.de --export --no-code  # without the code
+hazine notebook myserver --export            # all, into site/
+hazine notebook myserver ror --export  # one
+hazine notebook myserver --serve             # export, edit, and preview the site
+hazine notebook myserver --export --no-code  # without the code
 git add site && git commit -m "docs: update the notebooks"
 git push
 ```
@@ -96,7 +99,7 @@ marimo. Preview the site without the lake any time with
 Pushing changes to `site/` on `main` runs the `notebooks` workflow
 (`.github/workflows/notebooks.yml`), which builds the site with Hugo and
 deploys it to GitHub Pages; rendering the notebooks stays local, since it
-needs the tunnel. The rest of the site (the home page, About) is Markdown in
+needs the connection to the lake. The rest of the site (the home page, About) is Markdown in
 `site/content/`.
 
 Set up once, in the repository's settings under Pages: the source "GitHub

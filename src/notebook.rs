@@ -1,11 +1,12 @@
 //! `hazine notebook`: open the marimo notebooks of a hazine repository on
 //! this machine, connected to a hazine server.
 //!
-//! It opens the SSH tunnel to the server's Quack address, like `hazine ui`,
-//! and starts `marimo edit` (or, with `--app`, `marimo run`) in the
+//! It connects to the server's Quack like `hazine ui`: directly, over a
+//! tailnet, or with `--tunnel` through an SSH tunnel; and starts `marimo edit` (or, with `--app`, `marimo run`) in the
 //! notebooks folder (`notebooks/` of the
 //! hazine repository, a uv project) with `uv run`. The connection reaches
-//! the notebooks through the environment: `HAZINE_QUACK_URI` (the tunnel),
+//! the notebooks through the environment: `HAZINE_QUACK_URI` (the tunnel's
+//! end, or the server),
 //! `HAZINE_NAME` (the server's name in DuckDB) and `HAZINE_TOKEN`. Their
 //! `lake.connect()` attaches the server with it; the token appears in no
 //! file.
@@ -24,7 +25,7 @@ use tokio::process::Command;
 
 use crate::Error;
 use crate::tempdir::TempDir;
-use crate::ui::{TOKEN_ENV, check_name, open_tunnel, port_free, remote};
+use crate::ui::{Connection, TOKEN_ENV, check_name, port_free};
 
 /// The variables the notebooks connect with, besides [`TOKEN_ENV`].
 pub const URI_ENV: &str = "HAZINE_QUACK_URI";
@@ -51,6 +52,8 @@ pub struct Options {
     pub name: String,
     /// The local end of the tunnel.
     pub local_port: u16,
+    /// Connect to the server itself, not through a tunnel.
+    pub direct: bool,
     /// Where marimo listens.
     pub port: u16,
     /// The token, if given; else read from the server.
@@ -170,30 +173,29 @@ pub async fn run(options: Options) -> Result<(), Error> {
         })?;
     }
 
-    let remote = remote(&options.host, &options.ssh, options.token.as_deref()).await?;
-    let mut tunnel = open_tunnel(
+    let mut connection = Connection::open(
         &options.host,
         &options.ssh,
+        options.token.as_deref(),
         options.local_port,
-        remote.quack_addr,
+        options.direct,
     )
     .await?;
-    let uri = format!("quack:127.0.0.1:{}", options.local_port);
-    tracing::info!(
-        host = %options.host,
-        %uri,
-        remote = %remote.quack_addr,
-        name = %options.name,
-        "tunnel open"
-    );
+    // Copies: serve() also watches the connection.
+    let (token, uri) = (connection.token.clone(), connection.uri.clone());
     let env = [
-        (TOKEN_ENV, remote.token.as_str()),
+        (TOKEN_ENV, token.as_str()),
         (URI_ENV, uri.as_str()),
         (NAME_ENV, options.name.as_str()),
     ];
 
     if let Some(out) = &options.export {
         let mut result = export(&options, &dir, &notebooks, out, &env).await;
+        // All of the folder's notebooks exported: the pages of those gone
+        // (renamed or deleted) go too.
+        if target.is_dir() && result.is_ok() {
+            result = prune(out, &notebooks).map(|_| ());
+        }
         // A preview shows what would be published: not after a failure.
         if options.serve && result.is_ok() {
             // Watch the folder, picking up new notebooks, or the one given.
@@ -207,12 +209,11 @@ pub async fn run(options: Options) -> Result<(), Error> {
                 watched,
                 edit,
                 &env,
-                &mut tunnel,
+                &mut connection,
             )
             .await;
         }
-        let _ = tunnel.kill().await; // Gone already if ssh failed.
-        tracing::info!("tunnel closed");
+        connection.close().await;
         return result;
     }
 
@@ -239,20 +240,14 @@ pub async fn run(options: Options) -> Result<(), Error> {
     let ignore_ctrl_c = tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
     let result = tokio::select! {
         status = marimo.wait() => status.map_err(Error::from),
-        status = tunnel.wait() => {
-            let status = status?;
-            Err(Error::Tunnel(format!(
-                "ssh exited ({status}); the connection to {} is gone",
-                options.host
-            )))
-        }
+        error = connection.lost(&options.host) => Err(error),
     };
     ignore_ctrl_c.abort();
     // kill_on_drop does not wait; wait so the ports are free when we return.
-    let _ = tunnel.kill().await; // Already gone if it ended the select.
+    connection.close().await;
     let _ = marimo.kill().await; // Already gone if it ended the select.
     let status = result?;
-    tracing::info!(%status, "marimo exited; tunnel closed");
+    tracing::info!(%status, "marimo exited");
     if status.success() {
         Ok(())
     } else {
@@ -347,6 +342,38 @@ fn replaceable(page: &Path) -> Result<bool, Error> {
     }
 }
 
+/// Remove from `site` the pages of notebooks no longer in the folder
+/// (renamed or deleted): each page the export wrote (with its mark) whose
+/// notebook isn't among `notebooks`, and its HTML. The site's own pages
+/// stay. Returns the names removed.
+fn prune(site: &Path, notebooks: &[PathBuf]) -> Result<Vec<String>, Error> {
+    let names: std::collections::HashSet<String> = notebooks.iter().map(|p| stem(p)).collect();
+    let (html_dir, page_dir) = (site.join(SITE_HTML), site.join(SITE_PAGES));
+    let mut removed = Vec::new();
+    for entry in std::fs::read_dir(&page_dir)? {
+        let page = entry?.path();
+        let name = stem(&page);
+        let is_markdown = page.extension().is_some_and(|e| e == "md");
+        if !is_markdown || names.contains(&name) || !page_written(&page)? {
+            continue;
+        }
+        std::fs::remove_file(&page)?;
+        match std::fs::remove_file(html_dir.join(format!("{name}.html"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        tracing::info!(notebook = %name, page = %page.display(), "removed: no such notebook");
+        removed.push(name);
+    }
+    removed.sort();
+    Ok(removed)
+}
+
+/// Whether the export wrote `page` (it exists, with the mark).
+fn page_written(page: &Path) -> Result<bool, Error> {
+    Ok(page.is_file() && replaceable(page)?)
+}
+
 /// The arguments of `hugo` that serve the site, opening the browser with
 /// `open`.
 fn hugo_args(open: bool) -> Vec<String> {
@@ -390,10 +417,10 @@ const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Serve the exported site with `hugo server` until it is stopped (Ctrl-C),
 /// and meanwhile export again each notebook that is saved (those in
-/// `folder`, if given, else `notebooks`), through the open `tunnel`: Hugo
+/// `folder`, if given, else `notebooks`), through the open `connection`: Hugo
 /// then reloads its page in the browser. A notebook whose cells fail keeps
 /// its page, with a warning. With `edit`, `marimo edit` runs on it
-/// meanwhile, through the same tunnel; when it stops, the site is still
+/// meanwhile, through the same connection; when it stops, the site is still
 /// served.
 #[allow(clippy::too_many_arguments)]
 async fn serve(
@@ -404,7 +431,7 @@ async fn serve(
     folder: Option<&Path>,
     edit: Option<&Path>,
     env: &[(&str, &str); 3],
-    tunnel: &mut tokio::process::Child,
+    connection: &mut Connection,
 ) -> Result<(), Error> {
     tracing::info!(
         site = %site.display(),
@@ -457,23 +484,25 @@ async fn serve(
                 );
                 marimo = None;
             }
-            status = tunnel.wait() => {
+            error = connection.lost(&options.host) => {
                 ignore_ctrl_c.abort();
                 let _ = hugo.kill().await; // The preview can't be updated anymore.
                 if let Some(marimo) = marimo.as_mut() {
                     let _ = marimo.kill().await; // Nor can marimo reach the lake.
                 }
-                return Err(Error::Tunnel(format!(
-                    "ssh exited ({}); the connection to {} is gone",
-                    status.map_or_else(|e| e.to_string(), |s| s.to_string()),
-                    options.host
-                )));
+                return Err(error);
             }
             _ = ticks.tick() => {
                 for notebook in changed(&mut before, folder) {
                     tracing::info!(notebook = %stem(&notebook), "saved; exporting it again");
                     if let Err(error) = export(options, dir, &[notebook], site, env).await {
                         tracing::warn!(%error, "its page is unchanged; save again once fixed");
+                    }
+                }
+                // A notebook renamed or deleted meanwhile: its page goes.
+                if let Some(folder) = folder {
+                    if let Err(error) = notebooks_in(folder).and_then(|found| prune(site, &found)) {
+                        tracing::warn!(%error, "couldn't remove the pages of notebooks gone");
                     }
                 }
             }
@@ -742,6 +771,30 @@ mod tests {
         let b = notebook("b.py");
         assert!(changed(&mut before.clone(), None).is_empty());
         assert_eq!(changed(&mut before, Some(dir.path())), [b]);
+    }
+
+    #[test]
+    fn pages_of_notebooks_gone_are_removed() {
+        let site = tempfile::tempdir().unwrap();
+        let (html_dir, page_dir) = (site.path().join(SITE_HTML), site.path().join(SITE_PAGES));
+        std::fs::create_dir_all(&html_dir).unwrap();
+        std::fs::create_dir_all(&page_dir).unwrap();
+        for name in ["ror", "ror_types"] {
+            let page = site_page(name, name, "", "2026-12-01 07:00 UTC");
+            std::fs::write(page_dir.join(format!("{name}.md")), page).unwrap();
+            std::fs::write(html_dir.join(format!("{name}.html")), "").unwrap();
+        }
+        std::fs::write(page_dir.join("about.md"), "---\ntitle: About\n---\n").unwrap();
+        std::fs::write(page_dir.join("_index.md"), "---\ntitle: Home\n---\n").unwrap();
+        let notebooks = [PathBuf::from("/n/ror.py")];
+        assert_eq!(prune(site.path(), &notebooks).unwrap(), ["ror_types"]);
+        assert!(!page_dir.join("ror_types.md").exists());
+        assert!(!html_dir.join("ror_types.html").exists());
+        for kept in ["ror.md", "about.md", "_index.md"] {
+            assert!(page_dir.join(kept).exists(), "{kept}");
+        }
+        assert!(html_dir.join("ror.html").exists());
+        assert!(prune(site.path(), &notebooks).unwrap().is_empty(), "once");
     }
 
     #[test]

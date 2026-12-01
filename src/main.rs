@@ -49,16 +49,18 @@ enum Command {
     /// Give secrets through environment variables rather than flags, which
     /// other users can see in the process list; missing ones are asked for.
     Setup(Box<SetupArgs>),
-    /// Open a hazine server in the DuckDB UI on this machine, through an SSH
-    /// tunnel. Quit DuckDB (.exit or Ctrl-D) to close the tunnel.
+    /// Open a hazine server in the DuckDB UI on this machine, connected
+    /// directly over a tailnet (or, with --tunnel, through an SSH tunnel).
+    /// Quit DuckDB (.exit or Ctrl-D) to end the session.
     ///
     /// The token is read from the server's /etc/hazine/hazine.env with
     /// `sudo -n`, unless HAZINE_TOKEN is set.
     Ui(UiArgs),
     /// Open the marimo notebooks (notebooks/ in a clone of the hazine
-    /// repository) connected to a hazine server, through an SSH tunnel.
-    /// Quit marimo (Ctrl-C) to close the tunnel. With --export, write them
-    /// as static pages into the notebooks site (site/) instead.
+    /// repository) connected to a hazine server, directly over a tailnet
+    /// (or, with --tunnel, through an SSH tunnel). Quit marimo (Ctrl-C) to
+    /// end the session. With --export, write them as static pages into the
+    /// notebooks site (site/) instead.
     ///
     /// Needs uv, which runs marimo, DuckDB, Polars and Altair from the
     /// notebooks' own project. The token is read from the server's
@@ -651,16 +653,25 @@ enum OpenalexCommand {
 
 #[derive(Args)]
 struct UiArgs {
-    /// The server, as for ssh: host, user@host or an ssh_config alias.
+    /// The server: its name on the tailnet (e.g. myserver), as for ssh
+    /// (host, user@host or an ssh_config alias), which reads the token.
     host: String,
 
     /// The server's name in DuckDB [default: the first part of the host name,
-    /// e.g. hermione].
+    /// e.g. myserver].
     #[arg(long)]
     name: Option<String>,
 
-    /// The local end of the tunnel.
-    #[arg(long, default_value_t = 1294)]
+    /// Connect through an SSH tunnel to the server's loopback Quack address,
+    /// rather than directly. Without it, hazine connects to the host itself,
+    /// over a private network such as a tailnet, where the server forwards
+    /// Quack's port (`tailscale serve --tcp 1294 tcp://127.0.0.1:1294`); its
+    /// port is read with the token, or 1294 with HAZINE_TOKEN set.
+    #[arg(long, env = "HAZINE_TUNNEL")]
+    tunnel: bool,
+
+    /// With --tunnel: the local end of the tunnel.
+    #[arg(long, default_value_t = 1294, requires = "tunnel")]
     local_port: u16,
 
     /// Where the DuckDB UI listens.
@@ -691,10 +702,11 @@ struct UiArgs {
 #[derive(Args)]
 #[command(group(ArgGroup::new("publish").args(["export", "serve"]).multiple(true)))]
 struct NotebookArgs {
-    /// The server, as for ssh: host, user@host or an ssh_config alias.
+    /// The server: its name on the tailnet (e.g. myserver), as for ssh
+    /// (host, user@host or an ssh_config alias), which reads the token.
     host: String,
 
-    /// One notebook to open, e.g. ror_types [default: the folder, to pick
+    /// One notebook to open, e.g. ror [default: the folder, to pick
     /// one in marimo].
     notebook: Option<PathBuf>,
 
@@ -703,12 +715,20 @@ struct NotebookArgs {
     dir: PathBuf,
 
     /// The server's name in DuckDB [default: the first part of the host name,
-    /// e.g. hermione].
+    /// e.g. myserver].
     #[arg(long)]
     name: Option<String>,
 
-    /// The local end of the tunnel.
-    #[arg(long, default_value_t = 1294)]
+    /// Connect through an SSH tunnel to the server's loopback Quack address,
+    /// rather than directly. Without it, hazine connects to the host itself,
+    /// over a private network such as a tailnet, where the server forwards
+    /// Quack's port (`tailscale serve --tcp 1294 tcp://127.0.0.1:1294`); its
+    /// port is read with the token, or 1294 with HAZINE_TOKEN set.
+    #[arg(long, env = "HAZINE_TUNNEL")]
+    tunnel: bool,
+
+    /// With --tunnel: the local end of the tunnel.
+    #[arg(long, default_value_t = 1294, requires = "tunnel")]
     local_port: u16,
 
     /// Where marimo listens.
@@ -782,6 +802,7 @@ impl From<NotebookArgs> for hazine::notebook::Options {
             notebook: args.notebook,
             dir: args.dir,
             local_port: args.local_port,
+            direct: !args.tunnel,
             port: args.port,
             token: args.token,
             open: !args.no_open,
@@ -808,6 +829,7 @@ impl From<UiArgs> for hazine::ui::Options {
                 .unwrap_or_else(|| hazine::ui::default_name(&args.host)),
             host: args.host,
             local_port: args.local_port,
+            direct: !args.tunnel,
             ui_port: args.ui_port,
             token: args.token,
             duckdb: args.duckdb,
@@ -1617,7 +1639,7 @@ mod tests {
     use super::*;
 
     fn notebook(args: &[&str]) -> Result<hazine::notebook::Options, clap::Error> {
-        let cli = Cli::try_parse_from(["hazine", "notebook", "hermione"].iter().chain(args))?;
+        let cli = Cli::try_parse_from(["hazine", "notebook", "myserver"].iter().chain(args))?;
         match cli.command {
             Command::Notebook(args) => Ok(args.into()),
             _ => unreachable!("a notebook command"),
@@ -1657,5 +1679,18 @@ mod tests {
         );
         assert!(notebook(&["--app", "--serve"]).is_err());
         assert!(notebook(&["--app", "--export"]).is_err());
+    }
+
+    #[test]
+    fn direct_unless_a_tunnel_is_asked_for() {
+        let direct = notebook(&[]).unwrap();
+        assert!(direct.direct);
+        let tunnel = notebook(&["--tunnel", "--local-port", "1300"]).unwrap();
+        assert!(!tunnel.direct);
+        assert_eq!(tunnel.local_port, 1300);
+        assert!(
+            notebook(&["--local-port", "1300"]).is_err(),
+            "no tunnel, so no local port"
+        );
     }
 }

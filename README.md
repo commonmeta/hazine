@@ -9,7 +9,8 @@
 
 hazine runs a [DuckDB](https://duckdb.org) server that speaks the Quack
 protocol, for a DuckLake catalog, on **localhost only**. Clients reach it
-through an SSH tunnel.
+over a Tailscale tailnet, where the server forwards its port, or through an
+SSH tunnel.
 
 It follows the pattern of DuckDB's own Quack deployment
 ([duckdb-quack-infra](https://github.com/duckdb/duckdb-quack-infra)): the
@@ -26,8 +27,8 @@ as long as its stdin stays open. hazine replaces `sleep infinity | duckdb
 - restarts DuckDB with backoff, and exits non-zero after `--max-failures`
   failed starts in a row, so systemd sees the failure.
 
-nginx and TLS are not needed: the SSH tunnel provides authentication and
-encryption, and Quack checks a token on top.
+nginx and TLS are not needed: the tailnet (WireGuard) or the SSH tunnel
+provides authentication and encryption, and Quack checks a token on top.
 
 The DuckLake catalog lives in a Postgres server and the data in
 S3-compatible object storage, both elsewhere. The catalog is DuckDB's main
@@ -86,18 +87,50 @@ setup.
 
 ## Connecting
 
+Clients reach Quack over a [Tailscale](https://tailscale.com) tailnet, where
+the server forwards its port, or through an SSH tunnel:
+
 ```sh
-ssh -N -L 1294:127.0.0.1:1294 <host>
+nc -vz <tailnet name> 1294                 # over the tailnet: quack:<tailnet name>:1294
+ssh -N -L 1294:127.0.0.1:1294 <host>       # or a tunnel: quack:127.0.0.1:1294
 ```
 
 ```sql
 LOAD quack;
-FROM quack_query('quack:127.0.0.1:1294', 'SELECT count(*) FROM my_table',
+FROM quack_query('quack:myserver:1294', 'SELECT count(*) FROM my_table',
                  token = '<QUACK_TOKEN>', disable_ssl = true);
 ```
 
 Get the token on the server with
-`sudo sed -n 's/^QUACK_TOKEN=//p' /etc/hazine/hazine.env`.
+`sudo sed -n 's/^QUACK_TOKEN=//p' /etc/hazine/hazine.env` (without the
+quotes around it).
+
+### Over Tailscale
+
+The server joins a tailnet and forwards Quack's port there:
+
+```sh
+tailscale serve --bg --tcp 1294 tcp://127.0.0.1:1294
+```
+
+Quack itself stays on loopback. A firewall that drops incoming traffic must
+accept `udp dport 41641` (WireGuard, for direct connections between the
+machines) and `iifname "tailscale0" tcp dport 1294`. Quack speaks plain HTTP
+there, as through a tunnel: WireGuard encrypts it between the machines, and
+the token still guards it, the tailnet only deciding who reaches it.
+
+`hazine ui` and `hazine notebook` connect this way by default, from any
+machine of the tailnet: the host is the server's name there (`myserver`),
+and DuckDB attaches `quack:myserver:1294`. There's no tunnel process, so a
+session survives sleep and a change of network. The token is read from the
+server over SSH to the same name (which works over the tailnet; the first
+time, accept the host key with `ssh myserver true`), unless `HAZINE_TOKEN`
+is set; then no SSH is needed at all, and the port is 1294.
+
+`--tunnel` (or `HAZINE_TUNNEL=true`) connects through an SSH tunnel to the
+server's loopback address instead, with `--local-port` its local end
+(default 1294): for a server without Tailscale, or a machine off the
+tailnet. The host is then as for ssh, e.g. `myserver.example.org`.
 
 ### In the DuckDB UI
 
@@ -105,20 +138,21 @@ On your own machine (macOS or Linux, with the DuckDB 2.0 CLI and `cargo
 install hazine`):
 
 ```sh
-hazine ui hermione.front-matter.de
+hazine ui myserver
+hazine ui myserver.example.org --tunnel     # through an SSH tunnel
 ```
 
-This opens the SSH tunnel and starts the [DuckDB UI](https://duckdb.org/docs/stable/core_extensions/ui)
+This connects to the server and starts the [DuckDB UI](https://duckdb.org/docs/stable/core_extensions/ui)
 in your browser, with the server attached as a database named after the host
-(`hermione`). Browse its tables in the UI, or query them as
-`hermione.my_table`. Quit DuckDB in the terminal (`.exit` or Ctrl-D) to close
-the tunnel; Ctrl-C cancels a running query.
+(`myserver`). Browse its tables in the UI, or query them as
+`myserver.my_table`. Quit DuckDB in the terminal (`.exit` or Ctrl-D) to end
+the session; Ctrl-C cancels a running query.
 
 The token is read from the server's `/etc/hazine/hazine.env` over SSH, which
 needs `sudo` without a password there; otherwise set `HAZINE_TOKEN`. Options:
-`--name`, `--local-port` (tunnel, default 1294), `--ui-port` (default 4213;
-use another if a DuckDB UI is already open), `--database` (a local file to
-open alongside), `--no-open` (print the UI's URL instead of opening it).
+`--name`, `--tunnel` and `--local-port` (see above), `--ui-port` (default
+4213; use another if a DuckDB UI is already open), `--database` (a local file
+to open alongside), `--no-open` (print the UI's URL instead of opening it).
 
 ### In marimo notebooks
 
@@ -129,17 +163,16 @@ own machine, with [uv](https://docs.astral.sh/uv/) and `cargo install hazine`,
 from the root of a clone:
 
 ```sh
-hazine notebook hermione.front-matter.de             # pick a notebook in marimo
-hazine notebook hermione.front-matter.de ror_types   # open one
+hazine notebook myserver             # pick a notebook in marimo
+hazine notebook myserver ror         # open one
 ```
 
-This opens the SSH tunnel like `hazine ui` and runs `marimo edit` in the
-notebooks' own uv project, with the connection in its environment: the
-token reaches the notebooks only that way, never a file. Quit marimo
-(Ctrl-C) to close the tunnel. Options: `--app` (run them as apps, with
-`marimo run`: outputs and controls, no code), `--dir` (another notebooks
-folder), `--name`, `--local-port` (tunnel, default 1294), `--port` (marimo,
-default 2718), `--no-open`.
+This connects like `hazine ui` and runs `marimo edit` in the notebooks' own
+uv project, with the connection in its environment: the token reaches the
+notebooks only that way, never a file. Quit marimo (Ctrl-C) to end the
+session. Options: `--app` (run them as apps, with `marimo run`: outputs and
+controls, no code), `--dir` (another notebooks folder), `--name`, `--tunnel`
+and `--local-port`, `--port` (marimo, default 2718), `--no-open`.
 
 `--export` runs the notebooks once and writes them as static pages into the
 notebooks site, [`site/`](site/) (Hugo with the Hextra theme); `--serve`

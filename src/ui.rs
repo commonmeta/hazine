@@ -1,9 +1,10 @@
 //! `hazine ui`: open a hazine server in the DuckDB UI on this machine.
 //!
-//! It opens an SSH tunnel to the server's Quack address, attaches the server
-//! as a Quack database in a local DuckDB CLI, and starts the DuckDB UI. The
-//! token comes from the server's env file (over SSH, with `sudo -n`) or from
-//! `HAZINE_TOKEN`, and reaches DuckDB only through its environment.
+//! It connects to the server's Quack directly, over a tailnet (or, with
+//! `--tunnel`, through an SSH tunnel to its loopback address), attaches the
+//! server as a Quack database in a local DuckDB CLI, and starts the DuckDB
+//! UI. The token comes from the server's env file (over SSH, with `sudo -n`)
+//! or from `HAZINE_TOKEN`, and reaches DuckDB only through its environment.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::PathBuf;
@@ -36,6 +37,8 @@ pub struct Options {
     pub name: String,
     /// The local end of the tunnel.
     pub local_port: u16,
+    /// Connect to the server itself, not through a tunnel.
+    pub direct: bool,
     /// Where the DuckDB UI listens.
     pub ui_port: u16,
     /// The token, if given; else read from the server.
@@ -70,20 +73,14 @@ pub async fn run(options: Options) -> Result<(), Error> {
     let version = check_version(&options.duckdb).await?;
     tracing::info!(%version, duckdb = %options.duckdb.display(), "found DuckDB");
 
-    let remote = remote(&options.host, &options.ssh, options.token.as_deref()).await?;
-    let mut tunnel = open_tunnel(
+    let mut connection = Connection::open(
         &options.host,
         &options.ssh,
+        options.token.as_deref(),
         options.local_port,
-        remote.quack_addr,
+        options.direct,
     )
     .await?;
-    tracing::info!(
-        host = %options.host,
-        local = %format!("127.0.0.1:{}", options.local_port),
-        remote = %remote.quack_addr,
-        "tunnel open"
-    );
 
     let dir = TempDir::new()?;
     let init = dir.path().join("init.sql");
@@ -91,7 +88,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
         &init,
         init_sql(
             &options.name,
-            options.local_port,
+            &connection.uri,
             options.ui_port,
             options.open,
         ),
@@ -105,7 +102,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
     if let Some(database) = &options.database {
         duckdb.arg(database);
     }
-    duckdb.env(TOKEN_ENV, &remote.token).kill_on_drop(true);
+    duckdb.env(TOKEN_ENV, &connection.token).kill_on_drop(true);
     let mut duckdb = duckdb.spawn().map_err(|source| Error::Spawn {
         program: options.duckdb.clone(),
         source,
@@ -117,18 +114,124 @@ pub async fn run(options: Options) -> Result<(), Error> {
     let ignore_ctrl_c = tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
     let result = tokio::select! {
         status = duckdb.wait() => status.map_err(Error::from),
-        status = tunnel.wait() => {
-            let status = status?;
-            Err(Error::Tunnel(format!("ssh exited ({status}); the connection to {} is gone", options.host)))
-        }
+        error = connection.lost(&options.host) => Err(error),
     };
     ignore_ctrl_c.abort();
     // kill_on_drop does not wait; wait so the port is free when we return.
-    let _ = tunnel.kill().await; // Already gone if it ended the select.
+    connection.close().await;
     let _ = duckdb.kill().await; // Already gone if it ended the select.
     let status = result?;
-    tracing::info!(%status, "DuckDB exited; tunnel closed");
+    tracing::info!(%status, "DuckDB exited");
     Ok(())
+}
+
+/// Quack's port on the server when the server isn't asked (direct, with the
+/// token given): `hazine setup`'s default, which `tailscale serve --tcp`
+/// publishes unchanged.
+pub(crate) const QUACK_PORT: u16 = 1294;
+
+/// How long a direct connection may take to answer.
+const DIRECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The way to the server's Quack: an SSH tunnel to its loopback address, or
+/// (direct) the server's own address, on a private network such as a
+/// tailnet, where `tailscale serve --tcp` forwards the port to Quack.
+pub(crate) struct Connection {
+    /// The address DuckDB attaches: `quack:127.0.0.1:1294`, `quack:myserver:1294`.
+    pub uri: String,
+    pub token: String,
+    /// The `ssh -N -L` process; none when direct.
+    tunnel: Option<Child>,
+}
+
+impl Connection {
+    /// Connect to `host`: through a tunnel from `local_port`, or with
+    /// `direct` to `host` itself, reading the token (and Quack's port) from
+    /// the server over SSH unless `token` is given.
+    pub(crate) async fn open(
+        host: &str,
+        ssh: &std::path::Path,
+        token: Option<&str>,
+        local_port: u16,
+        direct: bool,
+    ) -> Result<Self, Error> {
+        if !direct {
+            let remote = remote(host, ssh, token).await?;
+            let tunnel = open_tunnel(host, ssh, local_port, remote.quack_addr).await?;
+            let uri = format!("quack:127.0.0.1:{local_port}");
+            tracing::info!(%host, %uri, remote = %remote.quack_addr, "tunnel open");
+            return Ok(Connection {
+                uri,
+                token: remote.token,
+                tunnel: Some(tunnel),
+            });
+        }
+        let (token, port) = match token.filter(|t| !t.is_empty()) {
+            Some(token) => (token.to_string(), QUACK_PORT),
+            None => {
+                let remote = remote(host, ssh, None).await?;
+                (remote.token, remote.quack_addr.port())
+            }
+        };
+        let address = direct_address(host, port);
+        match tokio::time::timeout(DIRECT_TIMEOUT, TcpStream::connect(&address)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                return Err(Error::Tunnel(format!(
+                    "cannot reach Quack at {address} ({e}); is Tailscale up here, and \
+                     `tailscale serve --tcp {port}` set on the server? Or connect \
+                     through an SSH tunnel with --tunnel"
+                )));
+            }
+            Err(_) => {
+                return Err(Error::Tunnel(format!(
+                    "Quack at {address} did not answer within {DIRECT_TIMEOUT:?}; is \
+                     Tailscale up here, and the port open on the server? Or connect \
+                     through an SSH tunnel with --tunnel"
+                )));
+            }
+        }
+        let uri = format!("quack:{address}");
+        tracing::info!(%host, %uri, "connecting directly");
+        Ok(Connection {
+            uri,
+            token,
+            tunnel: None,
+        })
+    }
+
+    /// Wait until the tunnel exits, as an error naming `host`; never, when
+    /// direct.
+    pub(crate) async fn lost(&mut self, host: &str) -> Error {
+        match self.tunnel.as_mut() {
+            Some(tunnel) => match tunnel.wait().await {
+                Ok(status) => Error::Tunnel(format!(
+                    "ssh exited ({status}); the connection to {host} is gone"
+                )),
+                Err(e) => e.into(),
+            },
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Close the tunnel, if any, and wait for it, so its port is free.
+    pub(crate) async fn close(&mut self) {
+        if let Some(tunnel) = self.tunnel.as_mut() {
+            let _ = tunnel.kill().await; // Already gone if it ended the session.
+            tracing::info!("tunnel closed");
+        }
+    }
+}
+
+/// `host` (as for ssh: without `user@`) and `port`, as an address to
+/// connect to; IPv6 in brackets.
+fn direct_address(host: &str, port: u16) -> String {
+    let host = host.rsplit('@').next().unwrap_or(host);
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
 }
 
 /// The token and Quack address of the server at `host`: the token given, if
@@ -166,15 +269,24 @@ pub(crate) async fn remote(
         (_, Some(token)) if !token.is_empty() => token.clone(),
         _ => {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Tunnel(format!(
-                "cannot read the token from {REMOTE_ENV} on {} ({}); set {TOKEN_ENV}, \
-                 or allow sudo without a password there",
-                host,
-                stderr.trim().lines().last().unwrap_or("no output"),
-            )));
+            let reason = stderr.trim().lines().last().unwrap_or("no output");
+            return Err(Error::Tunnel(token_error(host, reason)));
         }
     };
     Ok(Remote { token, quack_addr })
+}
+
+/// Why the token couldn't be read from `host`, given ssh's last words, and
+/// what to do about it.
+fn token_error(host: &str, reason: &str) -> String {
+    let hint = if reason.contains("Host key verification failed") {
+        // ssh runs in batch mode, so it can't ask: a new name for a known
+        // server (its tailnet name, say) isn't in known_hosts yet.
+        format!("run `ssh {host} true` once to accept its host key, or set {TOKEN_ENV}")
+    } else {
+        format!("set {TOKEN_ENV}, or allow sudo without a password there")
+    };
+    format!("cannot read the token from {REMOTE_ENV} on {host} ({reason}); {hint}")
 }
 
 /// Start `ssh -N -L` from `local_port` to `remote` on `host`, and wait until
@@ -275,11 +387,11 @@ fn forward_host(remote: SocketAddr) -> String {
     }
 }
 
-/// The local DuckDB's init file: attach the server through the tunnel, and
-/// put the UI on `ui_port`. With `open` false, start the UI server without
-/// opening a browser.
-fn init_sql(name: &str, local_port: u16, ui_port: u16, open: bool) -> String {
-    let uri = format!("quack:127.0.0.1:{local_port}");
+/// The local DuckDB's init file: attach the server at `uri` (the tunnel's
+/// end, or the server itself), and put the UI on `ui_port`. With `open`
+/// false, start the UI server without opening a browser. Quack speaks plain
+/// HTTP: the tunnel, or the tailnet's WireGuard, encrypts it.
+fn init_sql(name: &str, uri: &str, ui_port: u16, open: bool) -> String {
     let start = if open {
         ""
     } else {
@@ -295,8 +407,8 @@ fn init_sql(name: &str, local_port: u16, ui_port: u16, open: bool) -> String {
     )
 }
 
-/// The name for a server: the first label of its host name, e.g. `hermione`
-/// for `user@hermione.front-matter.de`.
+/// The name for a server: the first label of its host name, e.g. `myserver`
+/// for `user@myserver.example.org`.
 pub fn default_name(host: &str) -> String {
     let host = host.rsplit('@').next().unwrap_or(host);
     let label = host.split('.').next().unwrap_or(host);
@@ -339,8 +451,8 @@ mod tests {
     #[test]
     fn names_come_from_the_host() {
         for (host, name) in [
-            ("hermione.front-matter.de", "hermione"),
-            ("martin@hermione.front-matter.de", "hermione"),
+            ("myserver.example.org", "myserver"),
+            ("user@myserver.example.org", "myserver"),
             ("my-server", "my_server"),
             ("10.0.0.5", "hazine_10"),
         ] {
@@ -354,14 +466,21 @@ mod tests {
 
     #[test]
     fn the_init_file_attaches_without_the_token() {
-        let sql = init_sql("hermione", 1294, 4213, true);
+        let sql = init_sql("myserver", "quack:127.0.0.1:1294", 4213, true);
         assert!(sql.contains("TOKEN getenv('HAZINE_TOKEN')"));
         assert!(sql.contains(
-            "ATTACH 'quack:127.0.0.1:1294' AS \"hermione\" (TYPE quack, DISABLE_SSL true);"
+            "ATTACH 'quack:127.0.0.1:1294' AS \"myserver\" (TYPE quack, DISABLE_SSL true);"
         ));
         assert!(sql.contains("SET ui_local_port = 4213;"));
         assert!(!sql.contains("start_ui_server"));
-        assert!(init_sql("hermione", 1294, 4299, false).contains("CALL start_ui_server();"));
+        assert!(
+            init_sql("myserver", "quack:127.0.0.1:1294", 4299, false)
+                .contains("CALL start_ui_server();")
+        );
+        assert!(
+            init_sql("myserver", "quack:myserver:1294", 4213, true)
+                .contains("ATTACH 'quack:myserver:1294' AS \"myserver\"")
+        );
     }
 
     #[test]
@@ -380,11 +499,33 @@ mod tests {
     }
 
     #[test]
+    fn token_errors_say_what_to_do() {
+        let message = token_error("myserver", "Host key verification failed.");
+        assert!(
+            message.contains("run `ssh myserver true` once"),
+            "{message}"
+        );
+        let message = token_error("myserver", "sudo: a password is required");
+        assert!(
+            message.contains("allow sudo without a password"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn direct_connections_go_to_the_host() {
+        assert_eq!(direct_address("myserver", 1294), "myserver:1294");
+        assert_eq!(direct_address("user@myserver", 1294), "myserver:1294");
+        assert_eq!(direct_address("100.64.0.1", 1300), "100.64.0.1:1300");
+        assert_eq!(direct_address("fd7a:115c::1", 1294), "[fd7a:115c::1]:1294");
+    }
+
+    #[test]
     fn the_tunnel_forwards_to_the_quack_address() {
         let local = "127.0.0.1:1300".parse().unwrap();
-        let args = tunnel_args(local, "127.0.0.1:1294".parse().unwrap(), "hermione");
+        let args = tunnel_args(local, "127.0.0.1:1294".parse().unwrap(), "myserver");
         assert_eq!(args[6], "127.0.0.1:1300:127.0.0.1:1294");
-        assert_eq!(args.last().map(String::as_str), Some("hermione"));
+        assert_eq!(args.last().map(String::as_str), Some("myserver"));
         let args = tunnel_args(local, "[::1]:1294".parse().unwrap(), "h");
         assert_eq!(args[6], "127.0.0.1:1300:[::1]:1294");
     }

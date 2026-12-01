@@ -13,7 +13,7 @@ works with, imported version by version and queried with SQL. hazine runs a
 ([Quack](https://github.com/duckdb/duckdb-quack-infra)) for a
 [DuckLake](https://ducklake.select) catalog, with the catalog in Postgres and
 the data as Parquet in S3-compatible object storage. Clients reach it
-through an SSH tunnel.
+over a Tailscale tailnet, or through an SSH tunnel.
 
 ## The sources
 
