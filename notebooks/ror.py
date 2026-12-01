@@ -16,7 +16,7 @@ def _():
     return alt, con, mo, pl
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -30,7 +30,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     by_type = mo.sql(
         """
@@ -44,7 +44,7 @@ def _(con, mo):
     return (by_type,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con):
     # The organizations of each version (fewer than the types add up to).
     totals = con.sql(
@@ -53,7 +53,7 @@ def _(con):
     return (totals,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_type, mo, pl):
     # One area chart per type, in ROR's green (from its logo), fading to
     # white towards the axis; each with its own y scale, so that the growth
@@ -104,7 +104,7 @@ def _(alt, by_type, mo, pl):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(by_type, mo):
     versions = (
         by_type.select("version", "release_date")
@@ -117,7 +117,7 @@ def _(by_type, mo):
     return (version,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_type, pl, totals, version):
     one = by_type.filter(pl.col("version") == version.value)
     # The organizations of the version, for the middle: fewer than the types
@@ -160,7 +160,7 @@ def _(alt, by_type, pl, totals, version):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -174,7 +174,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     by_city = mo.sql(
         """
@@ -196,7 +196,7 @@ def _(con, mo):
     return (by_city,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_city):
     # Germany's outline (ISO 3166 numeric code 276) from a finer world map; the
     # projection fits the map to it and the cities.

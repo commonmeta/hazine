@@ -16,7 +16,7 @@ def _():
     return alt, con, mo, pl
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -31,7 +31,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     release = mo.sql(
         "SELECT version, commit_date, records FROM comet.release",
@@ -63,7 +63,7 @@ def _(con, mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -77,7 +77,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     # Every affiliation of the enriched authors, with its ROR id if any; on
     # the server, which returns only the counts.
@@ -113,7 +113,7 @@ def _(con, mo):
     return affiliation_totals, by_organization
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(affiliation_totals, by_organization, mo, pl):
     by_country = (
         by_organization.group_by("country")
@@ -133,7 +133,7 @@ def _(affiliation_totals, by_organization, mo, pl):
     return (by_country,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_organization):
     (
         alt.Chart(by_organization.head(25))
@@ -152,7 +152,7 @@ def _(alt, by_organization):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_country):
     (
         alt.Chart(by_country.head(25))
@@ -174,7 +174,7 @@ def _(alt, by_country):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -188,7 +188,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, con, mo):
     # The prefixes with regexp_extract: through Quack, split_part(..., '/', 1)
     # breaks the connection after some 100 seconds (DuckDB 2.0.1).
@@ -228,7 +228,7 @@ def _(alt, con, mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -241,7 +241,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     reclassified = mo.sql(
         """
@@ -272,7 +272,7 @@ def _(con, mo):
     return by_repository, reclassified
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, reclassified):
     (
         alt.Chart(reclassified)
@@ -290,7 +290,7 @@ def _(alt, reclassified):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_repository, pl):
     _top = (
         by_repository.group_by("prefix")

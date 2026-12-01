@@ -16,7 +16,7 @@ def _():
     return alt, con, mo, pl
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -29,7 +29,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     # The tables of the release, as the import recorded them: OpenAlex's
     # entities, with their records, Parquet files and size.
@@ -62,7 +62,7 @@ def _(con, mo):
     return (version,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -76,7 +76,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     # One scan of the works (their DOI, sources and type), for both charts.
     works = mo.sql(
@@ -96,7 +96,7 @@ def _(con, mo):
     return (works,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, pl):
     # Altair's default colors, and grey for the rest (no DOI, other types).
     palette = [
@@ -252,7 +252,7 @@ def _(alt, pl):
     return donut, palette
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(pl, works):
     # The works by type, the types with less than 1% of them together, as
     # "other types".
@@ -274,7 +274,7 @@ def _(pl, works):
     return (typed,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo, version):
     mo.md(
         f"""
@@ -287,7 +287,7 @@ def _(mo, version):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(donut, mo, palette, pl, typed):
     # The agencies in one order, with the same colors in every chart.
     agencies = ["Crossref", "DataCite", "other DOI", "no DOI"]
@@ -362,7 +362,7 @@ def _(donut, mo, palette, pl, typed):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(donut, pl, typed, version):
     _total = int(typed["works"].sum())
     by_type = typed.group_by("type").agg(pl.col("works").sum())
@@ -377,7 +377,7 @@ def _(donut, pl, typed, version):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -391,7 +391,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     # A second scan of the works: their type and their primary topic's
     # domain, a plain aggregate (the domains' names come with it).
@@ -412,7 +412,7 @@ def _(con, mo):
     return (domains,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, domains, palette, pl, version):
     # Every type, by its works with a topic, after all works together; each
     # domain's share of them.

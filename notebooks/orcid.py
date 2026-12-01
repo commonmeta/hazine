@@ -16,7 +16,7 @@ def _():
     return alt, con, mo, pl
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -31,7 +31,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     # Counted on the server, every version at once: only the counts come
     # through the tunnel.
@@ -62,7 +62,7 @@ def _(con, mo):
     return by_country, totals
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con):
     # Each country's population and numeric ISO code (which the world map
     # uses), from GeoNames' countryInfo.txt as the newest GeoNames import
@@ -111,7 +111,7 @@ def _(con):
     return population, population_version
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo, totals):
     versions = totals["version"].to_list()
     version = mo.ui.dropdown(versions, value=versions[-1], label="version")
@@ -119,7 +119,7 @@ def _(mo, totals):
     return (version,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(by_country, mo, pl, population, population_version, totals, version):
     one = by_country.filter(pl.col("version") == version.value)
     _total = totals.filter(pl.col("version") == version.value).row(0, named=True)
@@ -163,7 +163,7 @@ def _(by_country, mo, pl, population, population_version, totals, version):
     return (countries,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, countries, pl, version):
     # The world map, by records per million inhabitants, and bar charts of
     # records and of records per million.
@@ -248,13 +248,13 @@ def _(alt, countries, pl, version):
     return top_countries, world_map
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(world_map):
     world_map("per_million", "per million inhabitants")
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(countries, top_countries):
     top_countries(
         countries.head(30),
@@ -265,7 +265,7 @@ def _(countries, top_countries):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(countries, pl, top_countries):
     # Of countries with at least a million inhabitants: small ones would lead
     # with a handful of records.
@@ -281,7 +281,7 @@ def _(countries, pl, top_countries):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_country, pl):
     # Records per continent in every version, to compare them.
     by_continent = by_country.group_by("version", "continent").agg(

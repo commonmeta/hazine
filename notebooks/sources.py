@@ -16,7 +16,7 @@ def _():
     return con, duckdb, mo, pl
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -29,7 +29,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, duckdb, mo, pl):
     # A source not imported yet has no releases view.
     sources = [

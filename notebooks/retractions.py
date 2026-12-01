@@ -16,7 +16,7 @@ def _():
     return alt, con, mo, pl
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -30,14 +30,14 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     since = mo.ui.slider(1980, 2026, value=2000, label="since")
     since
     return (since,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo, pl, since):
     per_year = mo.sql(
         f"""
@@ -61,7 +61,7 @@ def _(con, mo, pl, since):
     return (per_year,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, per_year):
     (
         alt.Chart(per_year)
@@ -93,7 +93,7 @@ def _(alt, per_year):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -108,7 +108,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo, per_year, pl):
     # The years with retractions, the one with the most first picked. (Years
     # are text, so that tables don't show them as 2.023.)
@@ -124,7 +124,7 @@ def _(mo, per_year, pl):
     return parents, year
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo, parents, year):
     # The publisher as charted: with its imprints, or grouped.
     publisher = "coalesce({}, 'unknown')".format(
@@ -145,7 +145,7 @@ def _(con, mo, parents, year):
     return by_publisher, publisher
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_publisher, mo, year):
     _top = by_publisher.head(15)
     _total = by_publisher["retractions"].sum()
@@ -176,7 +176,7 @@ def _(alt, by_publisher, mo, year):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     reasons = mo.sql(
         """
@@ -192,7 +192,7 @@ def _(con, mo):
     return (reasons,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, reasons):
     (
         alt.Chart(reasons)
@@ -207,7 +207,7 @@ def _(alt, reasons):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo, year):
     mo.md(
         f"""
@@ -221,7 +221,7 @@ def _(mo, year):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(by_publisher, con, mo, publisher, year):
     largest = by_publisher["publisher"][0]
     _name = largest.replace("'", "''")
@@ -246,7 +246,7 @@ def _(by_publisher, con, mo, publisher, year):
     return largest, year_reasons
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, largest, pl, year, year_reasons):
     # The 15 reasons cited most often that year, by either group.
     _top = (
@@ -275,7 +275,7 @@ def _(alt, largest, pl, year, year_reasons):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -289,7 +289,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     _in_pmc = mo.sql(
         """

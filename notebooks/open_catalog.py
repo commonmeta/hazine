@@ -14,7 +14,7 @@ def _():
     return alt, duckdb, mo, pl
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -39,7 +39,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(duckdb):
     # A local DuckDB, nothing else: the catalog's files are read over HTTPS
     # (ROR, COMET) and anonymously from S3 (OpenAlex).
@@ -57,7 +57,7 @@ def _(duckdb):
     return (con,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     # The tables of the three sources and their rows (DuckLake knows them
     # from the files' metadata: nothing is scanned).
@@ -91,7 +91,7 @@ def _(con, mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -104,7 +104,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     coverage = mo.sql(
         """
@@ -128,7 +128,7 @@ def _(con, mo):
     return (coverage,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, coverage):
     (
         alt.Chart(coverage)
@@ -153,7 +153,7 @@ def _(alt, coverage):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(
         """
@@ -168,7 +168,7 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(con, mo):
     # The affiliations' ROR ids, counted per organization (the heaviest step:
     # COMET's JSON, some 9 million author records).
@@ -190,7 +190,7 @@ def _(con, mo):
     return (affiliations,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(affiliations, con, mo):
     # The counts back into DuckDB, to join with ROR and OpenAlex there.
     con.register("affiliations", affiliations)
@@ -237,7 +237,7 @@ def _(affiliations, con, mo):
     return by_country, by_type
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_type):
     (
         alt.Chart(by_type)
@@ -259,7 +259,7 @@ def _(alt, by_type):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(alt, by_country, pl):
     # Shares, so that the axes compare: a country on the diagonal has the same
     # share of arXiv affiliations as of its organizations' works in OpenAlex.
