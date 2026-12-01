@@ -8,7 +8,7 @@ toc: false
 # Where the page was before the site was flattened.
 aliases: [/notebooks/comet/]
 params:
-  exported: "2026-12-01 20:18 UTC"
+  exported: "2026-12-01 20:34 UTC"
 ---
 
 {{< notebook name="comet" >}}
