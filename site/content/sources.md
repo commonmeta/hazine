@@ -1,14 +1,14 @@
 ---
 # Written by `hazine notebook --export`: edit notebooks/sources.py in the
 # hazine repository, and export it again.
-title: "Sources in the data lake"
-description: "Every source imported into hazine keeps one schema per version, and a `releases` view over all of them. This lists what is there."
+title: "Sources"
+description: "Every source imported into the data lake keeps one schema per version, and a `releases` view over all of them. This lists what is there."
 width: full
 toc: false
 # Where the page was before the site was flattened.
 aliases: [/notebooks/sources/]
 params:
-  exported: "2026-11-30 23:17 UTC"
+  exported: "2026-12-01 08:04 UTC"
 ---
 
 {{< notebook name="sources" >}}

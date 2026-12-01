@@ -20,9 +20,9 @@ def _():
 def _(mo):
     mo.md(
         """
-        # Sources in the data lake
+        # Sources
 
-        Every source imported into hazine keeps one schema per version, and a
+        Every source imported into the data lake keeps one schema per version, and a
         `releases` view over all of them. This lists what is there.
         """
     )

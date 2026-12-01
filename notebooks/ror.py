@@ -19,7 +19,7 @@ def _():
 def _(mo):
     mo.md(
         """
-        # ROR organizations by type
+        # ROR
 
         The organizations of every imported ROR version, by type. An
         organization can have several types, so the types add up to more

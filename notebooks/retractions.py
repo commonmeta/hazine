@@ -67,12 +67,28 @@ def _(alt, per_year):
         alt.Chart(per_year)
         .mark_bar()
         .encode(
-            x=alt.X("year:O", title=None),
-            y=alt.Y("notices:Q", stack=True),
-            color=alt.Color("nature:N", title=None),
+            # Every other year labelled (the even ones), upright.
+            x=alt.X(
+                "year:O",
+                title=None,
+                axis=alt.Axis(
+                    labelAngle=0,
+                    labelExpr="toNumber(datum.value) % 2 == 0 ? datum.value : ''",
+                ),
+            ),
+            y=alt.Y("notices:Q", stack=True, title=None),
+            # The legend inside the chart, top left, where the early years'
+            # bars leave room.
+            color=alt.Color(
+                "nature:N",
+                title=None,
+                legend=alt.Legend(
+                    orient="top-left", fillColor="white", padding=6, cornerRadius=4
+                ),
+            ),
             tooltip=["year", "nature", "notices"],
         )
-        .properties(title="Notices per year", width="container")
+        .properties(title="Retraction Watch notices per year", width="container")
     )
     return
 
