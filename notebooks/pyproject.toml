@@ -3,7 +3,7 @@ name = "hazine-notebooks"
 version = "0.1.0"
 description = "marimo notebooks for the data in a hazine lake"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     "altair>=5.5",
     # The same DuckDB as the server: the Quack protocol must match.
