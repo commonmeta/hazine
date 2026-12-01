@@ -172,9 +172,16 @@ def _(alt, countries, pl, version):
         "countries",
     )
     _continents = sorted(countries["continent"].unique().to_list())
-    # ORCID's green (#A6CE39) in the middle, from a pale tint of it to a
-    # darker shade, so that the most and the fewest records stand apart.
-    _greens = ["#F1F8E1", "#A6CE39", "#4A6118"]
+    # Five classes, from a pale tint of ORCID's green (#A6CE39, the middle
+    # one) to a darker shade, so that the most and the fewest records stand
+    # apart.
+    _greens = [
+        "#F1F8E1",
+        "#CCE38D",
+        "#A6CE39",
+        "#78982C",
+        "#4A6118",
+    ]
     _tooltip = [
         alt.Tooltip("name:N"),
         alt.Tooltip("records:Q", format=","),
@@ -183,8 +190,9 @@ def _(alt, countries, pl, version):
     ]
 
     def world_map(field: str, label: str) -> alt.LayerChart:
-        # The map identifies countries by their numeric ISO code. (It lacks
-        # the smallest countries, and Kosovo has no code.)
+        # A classed choropleth: quantile classes, each with about as many
+        # countries. The map identifies countries by their numeric ISO code.
+        # (It lacks the smallest countries, and Kosovo has no code.)
         outline = alt.Chart(_world).mark_geoshape(fill="#e5e7eb", stroke="white")
         shaded = (
             alt.Chart(_world)
@@ -201,7 +209,8 @@ def _(alt, countries, pl, version):
             .encode(
                 color=alt.Color(
                     f"{field}:Q",
-                    scale=alt.Scale(type="log", range=_greens),
+                    scale=alt.Scale(type="quantile", range=_greens),
+                    legend=alt.Legend(format=",.0f"),
                     title=label,
                 ),
                 tooltip=_tooltip,
@@ -212,7 +221,7 @@ def _(alt, countries, pl, version):
             .project("naturalEarth1")
             .properties(
                 title=f"ORCID records by country, {label}, {version.value} "
-                "(log scale; grey: none)",
+                "(5 classes of about as many countries each; grey: none)",
                 width="container",
                 height=520,
             )
