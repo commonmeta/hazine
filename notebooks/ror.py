@@ -94,6 +94,102 @@ def _(alt, by_type, version):
 def _(mo):
     mo.md(
         """
+        ## Where in Germany
+
+        The active organizations of the newest version with a location in
+        Germany, by the cities of those locations (GeoNames, as ROR has them):
+        the more organizations in a city, the larger its circle.
+        """
+    )
+    return
+
+
+@app.cell
+def _(con, mo):
+    by_city = mo.sql(
+        """
+        SELECT l.geonames_id,
+               any_value(l.geonames_details.name) AS city,
+               any_value(l.geonames_details.lat) AS lat,
+               any_value(l.geonames_details.lng) AS lng,
+               count(DISTINCT id) AS organizations
+        FROM ror.organizations, unnest(locations) AS u(l)
+        WHERE status = 'active'
+          AND l.geonames_details.country_code = 'DE'
+          AND l.geonames_details.lat IS NOT NULL
+        GROUP BY l.geonames_id
+        ORDER BY organizations DESC
+        """,
+        engine=con,
+        output=False,
+    )
+    return (by_city,)
+
+
+@app.cell
+def _(alt, by_city):
+    # Germany's outline (ISO 3166 numeric code 276) from a finer world map; the
+    # projection fits the map to it and the cities.
+    _germany = alt.topo_feature(
+        "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json",
+        "countries",
+    )
+    _outline = (
+        alt.Chart(_germany)
+        .mark_geoshape(fill="#e5e7eb", stroke="white")
+        .transform_filter("datum.id == '276'")
+    )
+    _cities = (
+        alt.Chart(by_city)
+        # ROR's green (from its logo).
+        .mark_circle(color="#53BAA1", opacity=0.6)
+        .encode(
+            longitude="lng:Q",
+            latitude="lat:Q",
+            # By area, so that a city with four times the organizations has
+            # a circle four times as large.
+            size=alt.Size(
+                "organizations:Q",
+                scale=alt.Scale(type="sqrt", range=[4, 1500]),
+                legend=alt.Legend(values=[1, 10, 100, 500]),
+                title="organizations",
+            ),
+            # The smallest circles on top, so that the large ones don't hide
+            # them.
+            order=alt.Order("organizations:Q", sort="descending"),
+            tooltip=["city:N", alt.Tooltip("organizations:Q", format=",")],
+        )
+    )
+    # The names of the cities with at least 50 organizations, in ROR's dark
+    # grey.
+    _labels = (
+        alt.Chart(by_city)
+        .transform_filter("datum.organizations >= 50")
+        .mark_text(align="left", dx=8, fontSize=11, color="#202826")
+        .encode(
+            longitude="lng:Q",
+            latitude="lat:Q",
+            text="city:N",
+            tooltip=["city:N", alt.Tooltip("organizations:Q", format=",")],
+        )
+    )
+    (
+        (_outline + _cities + _labels)
+        .project("mercator")
+        .properties(
+            title="Active ROR organizations in Germany by city "
+            f"({by_city.height:,} cities)",
+            width=560,
+            height=720,
+        )
+    )
+    return
+
+
+@app.cell
+def _(mo):
+    mo.md(
+        """
         ## By country
 
         The same, for the organizations in one country: those with a location
