@@ -8,7 +8,7 @@ toc: false
 # Where the page was before the site was flattened.
 aliases: [/notebooks/openalex/]
 params:
-  exported: "2026-12-01 22:17 UTC"
+  notebook: "openalex"
 ---
 
 {{< notebook name="openalex" >}}

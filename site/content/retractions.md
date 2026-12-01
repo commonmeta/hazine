@@ -8,7 +8,7 @@ toc: false
 # Where the page was before the site was flattened.
 aliases: [/notebooks/retractions/]
 params:
-  exported: "2026-12-01 22:32 UTC"
+  notebook: "retractions"
 ---
 
 {{< notebook name="retractions" >}}

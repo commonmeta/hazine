@@ -1,11 +1,11 @@
 {{/* Table of Contents */}}
 {{/*
   Hextra v0.13.0's toc.html, with one change: a notebook's page (one with
-  params.exported, written by `hazine notebook --export`) has no right
+  params.notebook, written by `hazine notebook --export`) has no right
   sidebar, so that the notebook and its charts get its width. Compare with
   the theme's when upgrading Hextra.
 */}}
-{{- if not .Params.exported }}
+{{- if not .Params.notebook }}
 {{/* TODO: toc bottom part should be able to hide */}}
 {{- $toc := .Params.toc | default true -}}
 {{- $onThisPage := (T "onThisPage") | default "On this page"}}

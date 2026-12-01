@@ -8,7 +8,7 @@ toc: false
 # Where the page was before the site was flattened.
 aliases: [/notebooks/open_catalog/]
 params:
-  exported: "2026-12-01 22:32 UTC"
+  notebook: "open_catalog"
 ---
 
 {{< notebook name="open_catalog" >}}

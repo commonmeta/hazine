@@ -1,7 +1,7 @@
 {{- /*
   Hextra v0.13.0's sidebar.html, with one change: under the notebook list,
-  a notebook's page (one with params.exported, written by `hazine notebook
-  --export`) links the notebook on its own page and its source on GitHub,
+  a notebook's page (one with params.notebook, written by `hazine notebook
+  --export`, which records when in data/notebooks.json) links the notebook on its own page and its source on GitHub,
   at the bottom of the sidebar (assets/css/custom.css). (The sidebar footer
   gets the page for it.) Compare with the theme's when
   upgrading Hextra.
@@ -285,12 +285,14 @@
 {{- end -}}
 
 {{- define "sidebar-footer" -}}
-  {{- with . }}{{ if .Params.exported -}}
-    {{- $name := .File.ContentBaseName -}}
+  {{- with . }}{{ with .Params.notebook -}}
+    {{- $name := . -}}
+    {{- $exported := "" -}}
+    {{- with index (site.Data.notebooks | default dict) $name }}{{ $exported = .exported }}{{ end -}}
     <li class="hazine-notebook-links [word-break:break-word] hx:mt-5 hx:mb-2 hx:px-2 hx:py-1.5 hx:text-sm hx:font-semibold hx:text-gray-900 hx:dark:text-gray-100">
       <span class="hx:cursor-default">This notebook</span>
     </li>
-    <li>{{ template "sidebar-item-link" dict "active" false "open" false "title" "Open on its own page" "link" (printf "%s?exported=%s" (printf "notebooks/%s.html" $name | relURL) (urlquery .Params.exported)) }}</li>
+    <li>{{ template "sidebar-item-link" dict "active" false "open" false "title" "Open on its own page" "link" (printf "%s?exported=%s" (printf "notebooks/%s.html" $name | relURL) (urlquery $exported)) }}</li>
     <li>{{ template "sidebar-item-link" dict "active" false "open" false "title" "Edit on GitHub" "link" (printf "https://github.com/commonmeta/hazine/edit/main/notebooks/%s.py" $name) }}</li>
   {{- end }}{{ end -}}
   {{- range site.Menus.sidebar -}}

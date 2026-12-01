@@ -8,10 +8,11 @@
 {{- /* The frame's address names the export, so that a browser loads each
   new export rather than its copy of the last (the page is cached for ten
   minutes, and a frame set from a script isn't always reloaded with the
-  page). */ -}}
+  page). When it was exported is in data/notebooks.json, which the export
+  writes, so that the page itself needn't change. */ -}}
 {{- $frame := $src -}}
-{{- with .Page.Params.exported -}}
-  {{- $frame = printf "%s?exported=%s" $src (urlquery .) -}}
+{{- with index (site.Data.notebooks | default dict) $name -}}
+  {{- $frame = printf "%s?exported=%s" $src (urlquery .exported) -}}
 {{- end -}}
 <iframe class="hazine-notebook" data-src="{{ $frame }}" title="{{ .Page.Title }}"
   style="width: 100%; min-height: 80vh; border: 0; margin-top: 1rem"></iframe>

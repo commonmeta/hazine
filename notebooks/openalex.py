@@ -363,16 +363,56 @@ def _(donut, mo, palette, pl, typed):
 
 
 @app.cell(hide_code=True)
-def _(donut, pl, typed, version):
-    _total = int(typed["works"].sum())
-    by_type = typed.group_by("type").agg(pl.col("works").sum())
-    donut(
-        by_type,
-        "type",
-        f"OpenAlex {version}: works by type",
-        _total,
-        "works",
-        "other types",
+def _(alt, palette, pl, typed, version):
+    # A polar bar chart: one wedge of the same angle per type, largest first
+    # clockwise from the top and "other types" last; its length shows the
+    # works, on a square-root scale, so that its area (which grows with the
+    # square of its length) does.
+    by_type = (
+        typed.group_by("type")
+        .agg(pl.col("works").sum())
+        .sort(pl.col("type") == "other types", -pl.col("works"))
+        .with_columns(
+            (pl.col("works") / pl.col("works").sum()).alias("share"),
+            pl.int_range(pl.len()).alias("rank"),
+        )
+    )
+    _names = by_type["type"].to_list()
+    _colors = [
+        "#BAB0AC" if name == "other types" else palette[i % len(palette)]
+        for i, name in enumerate(_names)
+    ]
+    _base = alt.Chart(by_type).encode(
+        theta=alt.Theta("type:N", sort=_names),
+        radius=alt.Radius(
+            # (Up to 190 pixels, to leave room for the names.)
+            "works:Q",
+            scale=alt.Scale(type="sqrt", zero=True, range=[20, 190]),
+        ),
+        order=alt.Order("rank:Q"),
+    )
+    _wedges = _base.mark_arc(stroke="white").encode(
+        color=alt.Color(
+            "type:N",
+            scale=alt.Scale(domain=_names, range=_colors),
+            # (The names are beside the wedges.)
+            legend=None,
+        ),
+        tooltip=[
+            "type",
+            alt.Tooltip("works:Q", format=","),
+            alt.Tooltip("share:Q", format=".1%"),
+        ],
+    )
+    # Each type's name beyond its wedge, in a grey that reads on light and
+    # dark backgrounds.
+    _names_text = _base.mark_text(radiusOffset=18, fontSize=11, color="#8A8A8A").encode(
+        text="type:N"
+    )
+    (_wedges + _names_text).properties(
+        title=f"OpenAlex works by type ({version})",
+        width="container",
+        height=480,
     )
     return
 

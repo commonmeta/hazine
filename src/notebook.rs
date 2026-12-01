@@ -39,6 +39,11 @@ const SITE_PAGES: &str = "content";
 /// The first line of every page the export writes: only those it overwrites.
 const SITE_PAGE_MARK: &str = "# Written by `hazine notebook --export`";
 
+/// When each notebook was last exported, by name, in one file of the site's
+/// data (Hugo's `site.Data.notebooks`), rather than in each page: a page
+/// then changes only with its notebook's title or description.
+const SITE_EXPORTS: &str = "data/notebooks.json";
+
 /// The files that make a folder hazine's notebooks.
 const PROJECT: &str = "pyproject.toml";
 const HELPER: &str = "lake.py";
@@ -308,8 +313,9 @@ fn yaml(text: &str) -> String {
 }
 
 /// The Hugo page that embeds an exported notebook (the site's `notebook`
-/// shortcode).
-fn site_page(name: &str, title: &str, description: &str, exported: &str) -> String {
+/// shortcode). `params.notebook` marks it as one, for the site's layouts,
+/// which find when it was exported in [`SITE_EXPORTS`].
+fn site_page(name: &str, title: &str, description: &str) -> String {
     format!(
         "---\n\
          {SITE_PAGE_MARK}: edit notebooks/{name}.py in the\n\
@@ -321,13 +327,47 @@ fn site_page(name: &str, title: &str, description: &str, exported: &str) -> Stri
          # Where the page was before the site was flattened.\n\
          aliases: [/notebooks/{name}/]\n\
          params:\n  \
-           exported: {}\n\
+           notebook: {}\n\
          ---\n\n\
          {{{{< notebook name=\"{name}\" >}}}}\n",
         yaml(title),
         yaml(description),
-        yaml(exported),
+        yaml(name),
     )
+}
+
+/// The notebooks' export times in `site` ([`SITE_EXPORTS`]), by name; none
+/// if there is no such file yet.
+type Exports = std::collections::BTreeMap<String, Export>;
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Export {
+    exported: String,
+}
+
+fn read_exports(site: &Path) -> Result<Exports, Error> {
+    match std::fs::read_to_string(site.join(SITE_EXPORTS)) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| Error::InvalidSetting {
+            name: "--export",
+            reason: format!("{} is not valid: {e}", site.join(SITE_EXPORTS).display()),
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Exports::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Write `exports` into `site`, sorted by name (so that an export changes
+/// one line).
+fn write_exports(site: &Path, exports: &Exports) -> Result<(), Error> {
+    let path = site.join(SITE_EXPORTS);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut text =
+        serde_json::to_string_pretty(exports).map_err(|e| Error::Import(e.to_string()))?;
+    text.push('\n');
+    std::fs::write(path, text)?;
+    Ok(())
 }
 
 /// Whether the export may write `page`: it is missing, or the export wrote
@@ -366,6 +406,13 @@ fn prune(site: &Path, notebooks: &[PathBuf]) -> Result<Vec<String>, Error> {
         removed.push(name);
     }
     removed.sort();
+    if !removed.is_empty() {
+        let mut exports = read_exports(site)?;
+        for name in &removed {
+            exports.remove(name);
+        }
+        write_exports(site, &exports)?;
+    }
     Ok(removed)
 }
 
@@ -614,8 +661,20 @@ async fn export(
             let html = html_dir.join(format!("{name}.html"));
             std::fs::copy(&page, &html)?;
             let (title, description) = heading(notebook);
-            let exported = crate::day::minute(std::time::SystemTime::now());
-            std::fs::write(&markdown, site_page(&name, &title, &description, &exported))?;
+            let page_text = site_page(&name, &title, &description);
+            // The page only when it changes, so that it isn't touched (for
+            // git or Hugo) by every export.
+            if std::fs::read_to_string(&markdown).ok().as_deref() != Some(page_text.as_str()) {
+                std::fs::write(&markdown, page_text)?;
+            }
+            let mut exports = read_exports(site)?;
+            exports.insert(
+                name.clone(),
+                Export {
+                    exported: crate::day::minute(std::time::SystemTime::now()),
+                },
+            );
+            write_exports(site, &exports)?;
             tracing::info!(
                 notebook = %name,
                 html = %html.display(),
@@ -702,19 +761,21 @@ mod tests {
             )
         );
         assert_eq!(heading(&found[0]), ("b".to_string(), String::new()));
-        let page = site_page(
-            "ror_types",
-            "ROR \"types\"",
-            "The organizations.",
-            "2026-11-30 10:23 UTC",
-        );
+        let page = site_page("ror_types", "ROR \"types\"", "The organizations.");
         assert!(page.contains("\ntitle: \"ROR \\\"types\\\"\"\n"), "{page}");
         assert!(page.contains("\nwidth: full\n"));
         assert!(
             page.contains("\naliases: [/notebooks/ror_types/]\n"),
             "{page}"
         );
-        assert!(page.contains("  exported: \"2026-11-30 10:23 UTC\"\n"));
+        assert!(
+            page.contains("\nparams:\n  notebook: \"ror_types\"\n"),
+            "{page}"
+        );
+        assert!(
+            !page.contains("exported"),
+            "no export time in the page: {page}"
+        );
         assert!(
             page.ends_with("{{< notebook name=\"ror_types\" >}}\n"),
             "{page}"
@@ -779,11 +840,19 @@ mod tests {
         let (html_dir, page_dir) = (site.path().join(SITE_HTML), site.path().join(SITE_PAGES));
         std::fs::create_dir_all(&html_dir).unwrap();
         std::fs::create_dir_all(&page_dir).unwrap();
+        let mut exports = Exports::new();
         for name in ["ror", "ror_types"] {
-            let page = site_page(name, name, "", "2026-12-01 07:00 UTC");
+            let page = site_page(name, name, "");
             std::fs::write(page_dir.join(format!("{name}.md")), page).unwrap();
             std::fs::write(html_dir.join(format!("{name}.html")), "").unwrap();
+            exports.insert(
+                name.to_string(),
+                Export {
+                    exported: "2026-12-01 07:00 UTC".to_string(),
+                },
+            );
         }
+        write_exports(site.path(), &exports).unwrap();
         std::fs::write(page_dir.join("about.md"), "---\ntitle: About\n---\n").unwrap();
         std::fs::write(page_dir.join("_index.md"), "---\ntitle: Home\n---\n").unwrap();
         let notebooks = [PathBuf::from("/n/ror.py")];
@@ -794,7 +863,39 @@ mod tests {
             assert!(page_dir.join(kept).exists(), "{kept}");
         }
         assert!(html_dir.join("ror.html").exists());
+        // Its export time goes too.
+        let left = read_exports(site.path()).unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["ror"]);
         assert!(prune(site.path(), &notebooks).unwrap().is_empty(), "once");
+    }
+
+    #[test]
+    fn export_times_are_kept_in_one_file() {
+        let site = tempfile::tempdir().unwrap();
+        assert!(read_exports(site.path()).unwrap().is_empty(), "none yet");
+        let mut exports = Exports::new();
+        for (name, time) in [
+            ("ror", "2026-12-01 07:00 UTC"),
+            ("comet", "2026-12-01 08:00 UTC"),
+        ] {
+            exports.insert(
+                name.to_string(),
+                Export {
+                    exported: time.to_string(),
+                },
+            );
+        }
+        write_exports(site.path(), &exports).unwrap();
+        let text = std::fs::read_to_string(site.path().join(SITE_EXPORTS)).unwrap();
+        assert_eq!(
+            text,
+            "{\n  \"comet\": {\n    \"exported\": \"2026-12-01 08:00 UTC\"\n  },\n  \
+             \"ror\": {\n    \"exported\": \"2026-12-01 07:00 UTC\"\n  }\n}\n",
+            "sorted by name"
+        );
+        assert_eq!(read_exports(site.path()).unwrap(), exports);
+        std::fs::write(site.path().join(SITE_EXPORTS), "not json").unwrap();
+        assert!(read_exports(site.path()).is_err());
     }
 
     #[test]
