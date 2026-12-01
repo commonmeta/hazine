@@ -8,11 +8,12 @@ app = marimo.App(width="full")
 def _():
     import altair as alt
     import marimo as mo
+    import polars as pl
 
     from lake import connect
 
     con = connect()
-    return alt, con, mo
+    return alt, con, mo, pl
 
 
 @app.cell
@@ -44,19 +45,62 @@ def _(con, mo):
 
 
 @app.cell
-def _(alt, by_type):
-    over_time = (
-        alt.Chart(by_type)
-        .mark_line(point=True)
-        .encode(
-            x=alt.X("release_date:T", title="release"),
-            y=alt.Y("organizations:Q", title="organizations"),
-            color=alt.Color("type:N", sort="-y"),
-            tooltip=["version", "type", "organizations"],
-        )
-        .properties(title="ROR organizations by type over time", width="container")
+def _(con):
+    # The organizations of each version (fewer than the types add up to).
+    totals = con.sql(
+        "SELECT version, count(*) AS organizations FROM ror.history GROUP BY ALL"
+    ).pl()
+    return (totals,)
+
+
+@app.cell
+def _(alt, by_type, mo, pl):
+    # One area chart per type, in ROR's green (from its logo), fading to
+    # white towards the axis; each with its own y scale, so that the growth
+    # of the small types shows too. The types by their size, largest first.
+    # (Separate charts in a grid rather than a faceted one, which can't take
+    # the page's width.)
+    _gradient = alt.Gradient(
+        gradient="linear",
+        stops=[
+            alt.GradientStop(color="white", offset=0),
+            alt.GradientStop(color="#53BAA1", offset=1),
+        ],
+        x1=1,
+        x2=1,
+        y1=1,
+        y2=0,
     )
-    over_time
+    _types = (
+        by_type.group_by("type")
+        .agg(pl.col("organizations").max())
+        .sort("organizations", descending=True)["type"]
+        .to_list()
+    )
+    _charts = [
+        alt.Chart(by_type.filter(pl.col("type") == _type))
+        .mark_area(line={"color": "#53BAA1"}, color=_gradient)
+        .encode(
+            x=alt.X("release_date:T", title=None),
+            y=alt.Y("organizations:Q", title=None),
+            tooltip=[
+                "version",
+                "type",
+                alt.Tooltip("organizations:Q", format=","),
+            ],
+        )
+        .properties(title=_type, width="container", height=160)
+        for _type in _types
+    ]
+    mo.vstack(
+        [
+            mo.md("**ROR organizations by type over time**"),
+            *(
+                mo.hstack(_charts[i : i + 3], widths="equal", gap=1)
+                for i in range(0, len(_charts), 3)
+            ),
+        ]
+    )
     return
 
 
@@ -74,17 +118,43 @@ def _(by_type, mo):
 
 
 @app.cell
-def _(alt, by_type, version):
-    one = by_type.filter(by_type["version"] == version.value)
-    in_version = (
+def _(alt, by_type, pl, totals, version):
+    one = by_type.filter(pl.col("version") == version.value)
+    # The organizations of the version, for the middle: fewer than the types
+    # add up to, as an organization can have several.
+    _total = totals.filter(pl.col("version") == version.value)["organizations"][0]
+    _types = one.sort("organizations", descending=True)["type"].to_list()
+    _donut = (
         alt.Chart(one)
-        .mark_bar()
+        .mark_arc(innerRadius=110, outerRadius=170, stroke="white")
         .encode(
-            x=alt.X("organizations:Q"),
-            y=alt.Y("type:N", sort="-x", title=None),
-            tooltip=["type", "organizations"],
+            theta=alt.Theta("organizations:Q", stack=True),
+            color=alt.Color("type:N", sort=_types, title=None),
+            # The largest type first, clockwise from the top.
+            order=alt.Order("organizations:Q", sort="descending"),
+            tooltip=["type", alt.Tooltip("organizations:Q", format=",")],
         )
-        .properties(title=f"ROR {version.value}", width="container")
+    )
+    # In ROR's green, which reads on light and dark backgrounds alike.
+    _middle = (
+        alt.Chart(
+            pl.DataFrame(
+                {
+                    "text": [f"{_total:,}", "organizations"],
+                    "dy": [-8, 18],
+                    "size": [32, 13],
+                }
+            )
+        )
+        .mark_text(fontWeight="bold", color="#53BAA1")
+        .encode(
+            text="text:N",
+            size=alt.Size("size:Q", scale=None, legend=None),
+            yOffset=alt.YOffset("dy:Q", scale=None),
+        )
+    )
+    in_version = (_donut + _middle).properties(
+        title=f"ROR organizations by type ({version.value})", width="container", height=360
     )
     in_version
     return
@@ -181,78 +251,6 @@ def _(alt, by_city):
             f"({by_city.height:,} cities)",
             width=560,
             height=720,
-        )
-    )
-    return
-
-
-@app.cell
-def _(mo):
-    mo.md(
-        """
-        ## By country
-
-        The same, for the organizations in one country: those with a location
-        there (a few organizations have locations in several countries).
-        """
-    )
-    return
-
-
-@app.cell
-def _(con, mo):
-    # The countries of the newest version, by name.
-    _countries = con.sql(
-        """
-        SELECT DISTINCT l.geonames_details.country_name AS name,
-               l.geonames_details.country_code AS code
-        FROM ror.organizations, unnest(locations) AS u(l)
-        WHERE l.geonames_details.country_code IS NOT NULL
-        ORDER BY name
-        """
-    ).fetchall()
-    country = mo.ui.dropdown(
-        dict(_countries), value="Germany", label="country", searchable=True
-    )
-    country
-    return (country,)
-
-
-@app.cell
-def _(con, country, mo):
-    _code = country.value
-    if not (len(_code) == 2 and _code.isalpha()):
-        raise ValueError(f"not a country code: {_code!r}")
-    by_type_in_country = mo.sql(
-        f"""
-        SELECT version, release_date, t.type, count(*) AS organizations
-        FROM ror.history, unnest(types) AS t(type)
-        WHERE list_contains(
-            list_transform(locations, lambda l: l.geonames_details.country_code),
-            '{_code}'
-        )
-        GROUP BY ALL
-        ORDER BY release_date, type
-        """,
-        engine=con,
-    )
-    return (by_type_in_country,)
-
-
-@app.cell
-def _(alt, by_type_in_country, country):
-    (
-        alt.Chart(by_type_in_country)
-        .mark_line(point=True)
-        .encode(
-            x=alt.X("release_date:T", title="release"),
-            y=alt.Y("organizations:Q", title="organizations"),
-            color=alt.Color("type:N", sort="-y"),
-            tooltip=["version", "type", "organizations"],
-        )
-        .properties(
-            title=f"ROR organizations in {country.selected_key} by type over time",
-            width="container",
         )
     )
     return

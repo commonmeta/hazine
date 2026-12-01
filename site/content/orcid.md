@@ -8,7 +8,7 @@ toc: false
 # Where the page was before the site was flattened.
 aliases: [/notebooks/orcid/]
 params:
-  exported: "2026-12-01 17:10 UTC"
+  exported: "2026-12-01 20:13 UTC"
 ---
 
 {{< notebook name="orcid" >}}
